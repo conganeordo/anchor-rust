@@ -1,6 +1,6 @@
 [package]
 name = "anchor-runtime"
-version = "0.8.0"
+version = "0.9.0"
 edition = "2021"
 license = "MIT"
 description = "Portable player for Anchor baked 2D meshes"
