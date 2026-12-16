@@ -89,3 +89,44 @@ fn malformed_projects_are_rejected() {
         json!([{"id":"custom","enabled":true,"amount":1,"cycles":1,"damping":1,"x":0,"y":0}]);
     assert!(open(&doc).err().unwrap().contains("bake"));
 }
+#[test]
+fn transport_crosses_wraps_and_stops_exactly_once() {
+    use anchor_runtime::{Playback, Tick};
+    let mut doc = fixture();
+    doc["clips"][0]["events"] =
+        json!([{"t":8,"name":"step"},{"t":0,"name":"start"},{"t":12,"name":"finish"}]);
+    let r = open(&doc).unwrap();
+    let mut a = Playback::new(&r);
+    let mut b = Playback::new(&r);
+    a.play(true);
+    assert_eq!(
+        a.tick(1.0).unwrap().events,
+        ["step", "finish", "start", "step", "finish", "start"]
+    );
+    a.seek(9.);
+    a.speed = -1.;
+    assert_eq!(a.tick(0.5).unwrap().events, ["step", "start", "finish"]);
+    assert_eq!(a.position(), 9.);
+    assert_eq!(b.position(), 0.);
+    a.pause();
+    assert_eq!(a.tick(1.).unwrap(), Tick::default());
+    a.play(false);
+    assert!(a.tick(f64::INFINITY).is_err());
+    assert!(a.tick(1e12).is_err());
+    assert_eq!(a.position(), 9.);
+    b.looping = false;
+    b.play(true);
+    assert_eq!(
+        b.tick(2.).unwrap(),
+        Tick {
+            events: vec!["step", "finish"],
+            finished: true
+        }
+    );
+    assert!(!b.playing());
+    assert_eq!(b.tick(1.).unwrap(), Tick::default());
+    assert_eq!(b.position(), 12.);
+    assert_eq!(b.sample(None)[0].opacity, 1.);
+    b.stop();
+    assert_eq!(b.sample(None)[0].opacity, 0.);
+}

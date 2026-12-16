@@ -1,10 +1,12 @@
 //! Anchor project and baked motion players.
 mod project;
+mod transport;
 use base64::{engine::general_purpose::STANDARD, Engine};
 use image::{GenericImageView, Pixel, Rgba, RgbaImage};
 pub use project::Project;
 use serde::Deserialize;
 use std::collections::HashMap;
+pub use transport::{Animation, Playback, Tick};
 pub type Point = [f32; 2];
 
 #[derive(Deserialize)]
@@ -61,7 +63,9 @@ impl Player {
             return Err("invalid motion header".into());
         }
         for layer in &mut p.layers {
-            if layer.triangles.len() % 3 != 0
+            if layer.uv.len() < 3
+                || layer.triangles.is_empty()
+                || !layer.triangles.len().is_multiple_of(3)
                 || layer.triangles.iter().any(|i| *i >= layer.uv.len())
                 || layer.skins.values().any(|i| *i >= layer.images.len())
             {
@@ -114,10 +118,19 @@ impl Player {
     }
     /// Sample fractional frames with looping, linear vertex motion and stepped textures.
     pub fn sample(&self, time: f32, skin: Option<&str>) -> Vec<Draw<'_>> {
-        let f = wrap(time, self.len());
+        self.draw(wrap(time, self.len()), true, skin)
+    }
+    fn sample_once(&self, time: f32, skin: Option<&str>) -> Vec<Draw<'_>> {
+        self.draw(time.max(0.).min((self.len() - 1) as f32), false, skin)
+    }
+    fn draw(&self, f: f32, looping: bool, skin: Option<&str>) -> Vec<Draw<'_>> {
         let i = f as usize % self.len();
         let a = &self.0.frames[i];
-        let b = &self.0.frames[(i + 1) % self.len()];
+        let b = &self.0.frames[if looping {
+            (i + 1) % self.len()
+        } else {
+            (i + 1).min(self.len() - 1)
+        }];
         let t = f.fract();
         self.0
             .layers

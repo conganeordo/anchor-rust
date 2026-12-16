@@ -294,7 +294,10 @@ impl Project {
 
     /// Evaluate the active clip at a fractional frame, looping at length.
     pub fn sample(&self, time: f32, skin: Option<&str>) -> Vec<Draw<'_>> {
-        let t = super::wrap(time, self.len());
+        self.sample_once(super::wrap(time, self.len()), skin)
+    }
+    pub(super) fn sample_once(&self, time: f32, skin: Option<&str>) -> Vec<Draw<'_>> {
+        let t = time.max(0.).min(self.len() as f32);
         let state = self.state(t);
         self.doc
             .layers
