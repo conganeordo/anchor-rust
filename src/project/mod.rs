@@ -1,0 +1,339 @@
+//! Evaluation of editable version 2 Anchor documents. No Godot process or
+//! pre-baked animation is needed. All sample state is local to the call.
+mod math;
+mod mesh;
+mod solver;
+mod tracks;
+use super::{decode_png, render_draws, Draw, Event, Point};
+use image::RgbaImage;
+use math::V;
+use serde::Deserialize;
+use std::collections::HashMap;
+use tracks::{sample, scalar, valid_tracks, Curve, LayerTracks, PinTracks};
+
+fn one() -> f32 {
+    1.0
+}
+
+#[derive(Deserialize)]
+struct Document {
+    anchor: u32,
+    mode: u8,
+    current: String,
+    points: Vec<Pin>,
+    layers: Vec<Layer>,
+    clips: Vec<Clip>,
+}
+#[derive(Deserialize)]
+struct Pin {
+    p: V,
+    fixed: bool,
+    rail: Option<V>,
+    axis: Option<f32>,
+    hinge: Option<(usize, usize, f32, f32)>,
+    #[serde(default = "one")]
+    mass: f32,
+    #[serde(default = "one")]
+    influence: f32,
+    #[serde(default)]
+    tracks: HashMap<String, PinTracks>,
+}
+#[derive(Deserialize)]
+struct Clip {
+    title: String,
+    length: usize,
+    fps: u32,
+    events: Vec<Event>,
+    rest: Option<Pose>,
+    frames: Vec<Frame>,
+}
+#[derive(Deserialize)]
+struct Frame {
+    frame: usize,
+    pose: Pose,
+}
+#[derive(Deserialize)]
+struct Pose {
+    p: Vec<V>,
+    v: Vec<usize>,
+    #[serde(default)]
+    curve: Curve,
+}
+#[derive(Deserialize)]
+struct Layer {
+    title: String,
+    origin: V,
+    size: V,
+    ids: Vec<usize>,
+    local: Vec<V>,
+    soft: bool,
+    visible: bool,
+    variant: usize,
+    assets: Vec<String>,
+    #[serde(default)]
+    skins: HashMap<String, usize>,
+    #[serde(default)]
+    angle: f32,
+    #[serde(default)]
+    turn: f32,
+    #[serde(default = "one")]
+    magnify: f32,
+    #[serde(default = "one")]
+    opacity: f32,
+    base_turn: Option<f32>,
+    base_magnify: Option<f32>,
+    base_opacity: Option<f32>,
+    #[serde(default)]
+    tracks: HashMap<String, LayerTracks>,
+    #[serde(default)]
+    wind: bool,
+    #[serde(default)]
+    effects: Vec<mesh::Effect>,
+    #[serde(default)]
+    protect: bool,
+    coords: Option<Vec<V>>,
+    weights: Option<Vec<f32>>,
+    tris: Option<Vec<usize>>,
+    #[serde(skip)]
+    uv: Vec<Point>,
+    #[serde(skip)]
+    indices: Vec<usize>,
+    #[serde(skip)]
+    pixels: Vec<RgbaImage>,
+    #[serde(skip)]
+    fits: Vec<mesh::Fit>,
+}
+struct State {
+    positions: Vec<V>,
+    variants: Vec<usize>,
+}
+
+pub struct Project {
+    doc: Document,
+    active: usize,
+    edges: Vec<solver::Edge>,
+}
+impl Project {
+    /// Load and validate all clips and texture references before sampling.
+    pub fn load(bytes: &[u8]) -> Result<Self, String> {
+        let mut doc: Document = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
+        if doc.anchor != 2 || doc.mode > 2 {
+            return Err("expected an Anchor 2 project".into());
+        }
+        let active = doc
+            .clips
+            .iter()
+            .position(|c| c.title == doc.current)
+            .ok_or("no active clip")?;
+        let n = doc.points.len();
+        let mut names = std::collections::HashSet::new();
+        let valid_pose = |p: &Pose| {
+            p.p.len() == n
+                && p.v.len() == doc.layers.len()
+                && p.v
+                    .iter()
+                    .zip(&doc.layers)
+                    .all(|(v, l)| *v < l.assets.len())
+                && p.curve.valid()
+        };
+        for clip in &mut doc.clips {
+            clip.frames.sort_by_key(|k| k.frame);
+            if clip.title.is_empty()
+                || !names.insert(clip.title.clone())
+                || !(1..=240).contains(&clip.fps)
+                || !(1..=1_000_000).contains(&clip.length)
+                || clip.events.iter().any(|e| e.t > clip.length)
+                || clip.frames.windows(2).any(|p| p[0].frame == p[1].frame)
+                || clip
+                    .frames
+                    .iter()
+                    .any(|k| k.frame > clip.length || !valid_pose(&k.pose))
+                || clip.rest.as_ref().is_some_and(|p| !valid_pose(p))
+            {
+                return Err(format!("invalid clip: {}", clip.title));
+            }
+        }
+        for (i, p) in doc.points.iter().enumerate() {
+            if p.rail.is_some() && p.axis.is_none()
+                || p.hinge.is_some_and(|(a, b, lo, hi)| {
+                    a >= n || b >= n || lo > hi || lo < -180. || hi > 180.
+                })
+                || !(0.01..=100.).contains(&p.mass)
+                || !(0.01..=100.).contains(&p.influence)
+                || !valid_tracks(&p.tracks, &doc.clips, PinTracks::valid)
+            {
+                return Err(format!("invalid anchor {i}"));
+            }
+        }
+        let mut edges = Vec::new();
+        for l in &mut doc.layers {
+            if l.ids.len() != l.local.len()
+                || l.ids.iter().any(|i| *i >= n)
+                || l.size.x <= 0.
+                || l.size.y <= 0.
+                || l.variant >= l.assets.len()
+                || l.skins.values().any(|i| *i >= l.assets.len())
+                || ![l.opacity, l.base_opacity.unwrap_or(1.)]
+                    .iter()
+                    .all(|x| (0.0..=1.).contains(x))
+                || ![l.magnify, l.base_magnify.unwrap_or(1.)]
+                    .iter()
+                    .all(|x| (0.01..=100.).contains(x))
+                || !valid_tracks(&l.tracks, &doc.clips, |t, n| t.valid(n, l.assets.len()))
+            {
+                return Err(format!("invalid layer: {}", l.title));
+            }
+            for src in l.assets.drain(..) {
+                l.pixels.push(decode_png(src)?);
+            }
+            l.prepare(&doc.points)?;
+            for (a, &i) in l.ids.iter().enumerate() {
+                for (b, &j) in l.ids.iter().enumerate().skip(a + 1) {
+                    if l.soft && b != a + 1 {
+                        break;
+                    }
+                    edges.push(solver::Edge(i, j, (l.local[a] - l.local[b]).length()))
+                }
+            }
+        }
+        Ok(Self { doc, active, edges })
+    }
+    fn clip(&self) -> &Clip {
+        &self.doc.clips[self.active]
+    }
+    pub fn clips(&self) -> impl Iterator<Item = &str> {
+        self.doc.clips.iter().map(|c| c.title.as_str())
+    }
+    pub fn select_clip(&mut self, name: &str) -> Result<(), String> {
+        self.active = self
+            .doc
+            .clips
+            .iter()
+            .position(|c| c.title == name)
+            .ok_or_else(|| format!("unknown clip: {name}"))?;
+        Ok(())
+    }
+    pub fn name(&self) -> &str {
+        &self.clip().title
+    }
+    pub fn len(&self) -> usize {
+        self.clip().length
+    }
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+    pub fn fps(&self) -> u32 {
+        self.clip().fps
+    }
+    pub fn events(&self) -> &[Event] {
+        &self.clip().events
+    }
+
+    fn state(&self, t: f32) -> State {
+        let clip = self.clip();
+        let keys = &clip.frames;
+        let index = keys.partition_point(|k| k.frame as f32 <= t);
+        let left = keys.get(index.saturating_sub(1));
+        let base = left.map(|k| &k.pose).or(clip.rest.as_ref());
+        let mut state = if let Some(pose) = base {
+            State {
+                positions: pose.p.clone(),
+                variants: pose.v.clone(),
+            }
+        } else {
+            State {
+                positions: self.doc.points.iter().map(|p| p.p).collect(),
+                variants: self.doc.layers.iter().map(|l| l.variant).collect(),
+            }
+        };
+        let p = &mut state.positions;
+        if let (Some(a), Some(b)) = (left, keys.get(index)) {
+            if t > a.frame as f32 {
+                let u = a
+                    .pose
+                    .curve
+                    .factor((t - a.frame as f32) / (b.frame - a.frame) as f32);
+                for (x, y) in p.iter_mut().zip(&b.pose.p) {
+                    *x = x.lerp(*y, u);
+                }
+                self.project(p, 48, &[]);
+            }
+        }
+        let targets: Vec<_> = self
+            .doc
+            .points
+            .iter()
+            .enumerate()
+            .filter_map(|(i, p)| sample(&p.tracks.get(&clip.title)?.p, t, V::lerp).map(|v| (i, v)))
+            .collect();
+        if let [(id, target)] = targets.as_slice() {
+            if self.limb(p, *id, *target) {
+                return state;
+            }
+        }
+        if !targets.is_empty() {
+            for &(i, target) in &targets {
+                p[i] = target;
+            }
+            if self.doc.mode != 2 {
+                self.project(p, 64, &targets);
+            }
+            self.project(p, 48, &[]);
+        }
+        state
+    }
+
+    /// Return the anchor positions in project space, in document order.
+    pub fn anchors(&self, time: f32) -> Vec<Point> {
+        self.state(super::wrap(time, self.len()))
+            .positions
+            .into_iter()
+            .map(Into::into)
+            .collect()
+    }
+
+    /// Evaluate the active clip at a fractional frame, looping at length.
+    pub fn sample(&self, time: f32, skin: Option<&str>) -> Vec<Draw<'_>> {
+        let t = super::wrap(time, self.len());
+        let state = self.state(t);
+        self.doc
+            .layers
+            .iter()
+            .enumerate()
+            .filter(|(_, l)| l.visible)
+            .map(|(i, l)| {
+                let mut variant = state.variants[i];
+                let mut opacity = l.base_opacity.unwrap_or(l.opacity);
+                let mut turn = l.base_turn.unwrap_or(l.turn);
+                let mut magnify = l.base_magnify.unwrap_or(l.magnify);
+                if let Some(keys) = l.tracks.get(self.name()) {
+                    variant = sample(&keys.variant, t, |a, _, _| a).unwrap_or(variant);
+                    opacity = scalar(&keys.opacity, t, opacity);
+                    turn = scalar(&keys.turn, t, turn);
+                    magnify = scalar(&keys.magnify, t, magnify);
+                }
+                if let Some(&index) = skin.and_then(|s| l.skins.get(s)) {
+                    variant = index
+                }
+                let vertices = l.geometry(self, &state.positions, t, turn, magnify);
+                Draw {
+                    name: &l.title,
+                    vertices,
+                    uv: &l.uv,
+                    indices: &l.indices,
+                    texture: &l.pixels[variant],
+                    opacity,
+                }
+            })
+            .collect()
+    }
+    pub fn render(
+        &self,
+        time: f32,
+        size: u32,
+        scale: f32,
+        skin: Option<&str>,
+    ) -> Result<RgbaImage, String> {
+        render_draws(self.sample(time, skin), size, size, scale, [0.; 2])
+    }
+}

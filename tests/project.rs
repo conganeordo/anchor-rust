@@ -1,0 +1,91 @@
+use anchor_runtime::{render_draws, Project};
+use base64::{engine::general_purpose::STANDARD, Engine};
+use image::{Rgba, RgbaImage};
+use serde_json::{json, Value};
+
+fn solid(c: [u8; 4]) -> String {
+    let img = RgbaImage::from_pixel(2, 2, Rgba(c));
+    let mut buf = std::io::Cursor::new(Vec::new());
+    img.write_to(&mut buf, image::ImageFormat::Png).unwrap();
+    STANDARD.encode(buf.into_inner())
+}
+fn fixture() -> Value {
+    let rest = json!({"p":[{"x":0,"y":0},{"x":0,"y":10},{"x":0,"y":20}],"v":[0]});
+    json!({"anchor":2,"mode":0,"current":"walk",
+    "clips":[{"title":"walk","length":12,"fps":24,"frames":[],"events":[{"name":"step","t":8}],"rest":rest},
+             {"title":"rest","length":4,"fps":12,"frames":[],"events":[],"rest":rest}],
+    "points":[{"p":{"x":0,"y":0},"fixed":true},{"p":{"x":0,"y":10},"fixed":false},
+    {"p":{"x":0,"y":20},"fixed":false,"tracks":{"walk":{"p":[{"t":0,"value":{"x":0,"y":20},"curve":"linear"},{"t":8,"value":{"x":18,"y":0},"curve":"linear"}]}}}],
+    "layers":[{"title":"Ribbon","origin":{"x":-5,"y":0},"size":{"x":10,"y":20},
+        "ids":[0,1,2],"local":[{"x":5,"y":0},{"x":5,"y":10},{"x":5,"y":20}],
+        "soft":true,"visible":true,"variant":0,"assets":[solid([255,0,0,255]),solid([0,255,0,255])],"skins":{"night":1},
+        "tracks":{"walk":{"opacity":[{"t":0,"value":0,"curve":[0.25,0,0.75,1]},{"t":8,"value":1,"curve":"linear"}],
+        "variant":[{"t":0,"value":0,"curve":"step"},{"t":8,"value":1,"curve":"step"}]}}
+    }]})
+}
+fn open(value: &Value) -> Result<Project, String> {
+    Project::load(&serde_json::to_vec(value).unwrap())
+}
+#[test]
+fn sampling_is_random_access() {
+    let mut r = open(&fixture()).unwrap();
+    assert_eq!(r.clips().collect::<Vec<_>>(), ["walk", "rest"]);
+    assert_eq!(r.events()[0].name, "step");
+    assert!((r.anchors(4.5)[2][0] - 10.125).abs() < 0.0001);
+    assert_eq!(r.anchors(4.5), r.anchors(-7.5));
+    assert_eq!(r.anchors(f32::NAN), r.anchors(0.));
+    assert_eq!(r.anchors(12.), r.anchors(0.));
+    assert_eq!(r.sample(7.999, None)[0].texture.get_pixel(0, 0)[0], 255);
+    assert_eq!(r.sample(8., None)[0].texture.get_pixel(0, 0)[1], 255);
+    assert_eq!(
+        r.sample(1., Some("night"))[0].texture.get_pixel(0, 0)[1],
+        255
+    );
+    assert!((r.sample(4., None)[0].opacity - 0.5).abs() < 0.00001);
+    assert!(r.select_clip("no such clip").is_err());
+    assert_eq!(r.name(), "walk");
+    r.select_clip("rest").unwrap();
+    assert_eq!(r.anchors(2.)[2], [0., 20.]);
+    assert_eq!(r.sample(3., None)[0].opacity, 1.);
+    assert_eq!(r.sample(3., None)[0].texture.get_pixel(0, 0)[0], 255);
+    let img = render_draws(r.sample(0., None), 16, 80, 1., [0., 0.]).unwrap();
+    assert_eq!(img.get_pixel(8, 58)[3], 255);
+    assert_eq!(img.get_pixel(8, 65)[3], 0);
+}
+#[test]
+fn unreachable_target() {
+    let mut doc = fixture();
+    doc["points"][2]["tracks"]["walk"]["p"][1]["value"]["x"] = json!(30);
+    for (i, (root, tip)) in [(0., 20.), (10., 30.), (0., 30.)].into_iter().enumerate() {
+        doc["mode"] = json!(i);
+        let positions = open(&doc).unwrap().anchors(8.);
+        assert!((positions[0][0] - root).abs() < 0.0001);
+        assert!((positions[2][0] - tip).abs() < 0.0001);
+    }
+}
+#[test]
+fn malformed_projects_are_rejected() {
+    for (path, value) in [
+        ("/anchor", json!(3)),
+        ("/mode", json!(4)),
+        ("/current", json!("absent")),
+        ("/clips/0/rest/v/0", json!(2)),
+        ("/clips/1/length", json!(0)),
+        ("/clips/0/events/0/t", json!(15)),
+        ("/clips/1/title", json!("walk")),
+        ("/layers/0/ids/1", json!(8)),
+        ("/layers/0/assets/0", json!("not a png")),
+        ("/layers/0/skins/night", json!(4)),
+        ("/layers/0/tracks/walk/variant/0/curve", json!("linear")),
+        ("/points/2/tracks/walk/p/0/curve", json!([0.0, 0.5, 1.0])),
+        ("/points/2/tracks/walk/p/0/t", json!(9)),
+    ] {
+        let mut doc = fixture();
+        *doc.pointer_mut(path).unwrap() = value;
+        assert!(open(&doc).is_err(), "accepted {path}");
+    }
+    let mut doc = fixture();
+    doc["layers"][0]["effects"] =
+        json!([{"id":"custom","enabled":true,"amount":1,"cycles":1,"damping":1,"x":0,"y":0}]);
+    assert!(open(&doc).err().unwrap().contains("bake"));
+}

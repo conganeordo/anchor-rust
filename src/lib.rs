@@ -1,9 +1,11 @@
-//! Playback core for baked Anchor motion.
+//! Anchor project and baked motion players.
+mod project;
 use base64::{engine::general_purpose::STANDARD, Engine};
 use image::{GenericImageView, Pixel, Rgba, RgbaImage};
+pub use project::Project;
 use serde::Deserialize;
 use std::collections::HashMap;
-type Point = [f32; 2];
+pub type Point = [f32; 2];
 
 #[derive(Deserialize)]
 struct Pack {
@@ -14,7 +16,7 @@ struct Pack {
     frames: Vec<Vec<State>>,
     events: Vec<Event>,
 }
-#[derive(Deserialize)]
+#[derive(Deserialize, Debug, PartialEq)]
 pub struct Event {
     pub name: String,
     pub t: usize,
@@ -51,7 +53,11 @@ pub struct Draw<'a> {
 impl Player {
     pub fn load(bytes: &[u8]) -> Result<Self, String> {
         let mut p: Pack = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
-        if p.anchor_motion != 1 || !(1..=240).contains(&p.fps) || p.frames.is_empty() {
+        if p.anchor_motion != 1
+            || !(1..=240).contains(&p.fps)
+            || p.frames.is_empty()
+            || p.events.iter().any(|e| e.t > p.frames.len())
+        {
             return Err("invalid motion header".into());
         }
         for layer in &mut p.layers {
@@ -62,13 +68,7 @@ impl Player {
                 return Err("bad topology or skin".into());
             }
             for src in layer.images.drain(..) {
-                let bytes = STANDARD.decode(src).map_err(|e| e.to_string())?;
-                let tex = image::load_from_memory_with_format(&bytes, image::ImageFormat::Png)
-                    .map_err(|e| e.to_string())?;
-                if tex.dimensions().0 == 0 || tex.dimensions().1 == 0 {
-                    return Err("empty texture".into());
-                }
-                layer.pixels.push(tex.into_rgba8());
+                layer.pixels.push(decode_png(src)?);
             }
         }
         for frame in &mut p.frames {
@@ -85,7 +85,7 @@ impl Player {
                 {
                     return Err("bad frame".into());
                 }
-                for xy in b.chunks_exact(8) {
+                for xy in b.as_chunks::<8>().0 {
                     let x = f32::from_le_bytes(xy[0..4].try_into().unwrap());
                     let y = f32::from_le_bytes(xy[4..8].try_into().unwrap());
                     if !x.is_finite() || !y.is_finite() {
@@ -114,11 +114,7 @@ impl Player {
     }
     /// Sample fractional frames with looping, linear vertex motion and stepped textures.
     pub fn sample(&self, time: f32, skin: Option<&str>) -> Vec<Draw<'_>> {
-        let f = if time.is_finite() {
-            time.rem_euclid(self.len() as f32)
-        } else {
-            0.0
-        };
+        let f = wrap(time, self.len());
         let i = f as usize % self.len();
         let a = &self.0.frames[i];
         let b = &self.0.frames[(i + 1) % self.len()];
@@ -156,23 +152,64 @@ impl Player {
         scale: f32,
         skin: Option<&str>,
     ) -> Result<RgbaImage, String> {
-        if !(1..=8192).contains(&size) || !scale.is_finite() || scale <= 0.0 {
-            return Err("invalid viewport".into());
-        }
-        let mut img = RgbaImage::new(size, size);
-        let mut seen = vec![0usize; size as usize * size as usize];
-        for (index, mut draw) in self.sample(time, skin).into_iter().enumerate() {
-            for p in &mut draw.vertices {
-                for x in p {
-                    *x = *x * scale + 0.5 * size as f32;
-                }
-            }
-            for tri in draw.indices.chunks_exact(3) {
-                triangle(&mut img, &draw, tri, &mut seen, index + 1);
-            }
-        }
-        Ok(img)
+        render_draws(self.sample(time, skin), size, size, scale, [0.; 2])
     }
+}
+fn wrap(t: f32, count: usize) -> f32 {
+    if !t.is_finite() {
+        return 0.;
+    }
+    let f = t.rem_euclid(count as f32);
+    if f >= count as f32 {
+        0.
+    } else {
+        f
+    }
+}
+fn decode_png(src: String) -> Result<RgbaImage, String> {
+    let bytes = STANDARD.decode(src).map_err(|e| e.to_string())?;
+    let tex = image::load_from_memory_with_format(&bytes, image::ImageFormat::Png)
+        .map_err(|e| e.to_string())?;
+    if tex.dimensions().0 == 0 || tex.dimensions().1 == 0 {
+        return Err("empty texture".into());
+    }
+    Ok(tex.into_rgba8())
+}
+/// Render a sampled scene around the specified center in project coordinates.
+pub fn render_draws(
+    draws: Vec<Draw<'_>>,
+    width: u32,
+    height: u32,
+    scale: f32,
+    center: Point,
+) -> Result<RgbaImage, String> {
+    if !(1..=8192).contains(&width)
+        || !(1..=8192).contains(&height)
+        || !scale.is_finite()
+        || scale <= 0.
+        || !center.iter().all(|x| x.is_finite())
+    {
+        return Err("invalid viewport".into());
+    }
+    let mut img = RgbaImage::new(width, height);
+    let mut seen = vec![0usize; width as usize * height as usize];
+    for (index, mut draw) in draws.into_iter().enumerate() {
+        if draw.vertices.len() != draw.uv.len()
+            || draw.indices.iter().any(|i| *i >= draw.vertices.len())
+            || draw.texture.width() == 0
+            || draw.texture.height() == 0
+        {
+            return Err("bad draw".into());
+        }
+        for p in &mut draw.vertices {
+            p[0] = (p[0] - center[0]) * scale + 0.5 * width as f32;
+            p[1] = (p[1] - center[1]) * scale + 0.5 * height as f32;
+        }
+        for tri in draw.indices.as_chunks::<3>().0 {
+            triangle(&mut img, &draw, tri, &mut seen, index + 1);
+        }
+    }
+    Ok(img)
 }
 fn sub(a: Point, b: Point) -> Point {
     [a[0] - b[0], a[1] - b[1]]
@@ -190,7 +227,11 @@ fn triangle(img: &mut RgbaImage, d: &Draw<'_>, ids: &[usize], seen: &mut [usize]
     }
     let bounds = |n: usize| {
         (a[n].min(b[n]).min(c[n]).floor() as u32)
-            ..(a[n].max(b[n]).max(c[n]).ceil() as u32).min(img.width())
+            ..(a[n].max(b[n]).max(c[n]).ceil() as u32).min(if n == 0 {
+                img.width()
+            } else {
+                img.height()
+            })
     };
     let xr = bounds(0);
     let yr = bounds(1);
