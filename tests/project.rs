@@ -188,3 +188,43 @@ fn mixer_blends_layers_and_interrupts_without_reset() {
     assert!(m.tick(0.5).unwrap().finished);
     assert_eq!(m.sample(None)[0].opacity, 0.);
 }
+
+#[test]
+fn control_and_draw_order() {
+    let mut f = fixture();
+    f["points"][1]["title"] = json!("hand");
+    f["points"][2]["title"] = json!("tip");
+    let mut layer = f["layers"][0].clone();
+    layer["title"] = json!("sign");
+    f["layers"].as_array_mut().unwrap().push(layer);
+    for c in f["clips"].as_array_mut().unwrap() {
+        c["rest"]["v"] = json!([0, 0]);
+        for k in c["frames"].as_array_mut().unwrap() {
+            k["pose"]["v"] = json!([0, 0]);
+        }
+    }
+    f["clips"][0]["order"] = json!([{"t":2,"value":[1,0]}]);
+    let mut mixer = anchor_runtime::Mixer::new(open(&f).unwrap());
+    assert_eq!(mixer.sample(None)[0].name, "Ribbon");
+    let marker = mixer.marker("hand", Some("tip"), [2., 0.]).unwrap();
+    assert!((marker[1] - 12.).abs() < 0.001);
+    mixer.set_target("hand", [8., 10.], 0.5).unwrap();
+    let half = mixer.anchors()[1];
+    // The interpolated target lies beyond the fixed segment's reach.
+    assert!(half[0] > 0. && (half[0].hypot(half[1]) - 10.).abs() < 0.001);
+    mixer.set_target("hand", [4., 10.], 1.).unwrap();
+    assert_eq!(mixer.anchors()[1], half);
+    mixer.release_target("hand").unwrap();
+    assert_eq!(mixer.anchors()[1], [0., 10.]);
+    mixer.seek(2.);
+    mixer
+        .set_texture("sign", Some(RgbaImage::new(5, 6)))
+        .unwrap();
+    assert_eq!(mixer.sample(None)[0].name, "sign");
+    assert_eq!(mixer.sample(None)[0].texture.width(), 5);
+    mixer.set_texture("sign", None).unwrap();
+    assert_eq!(mixer.sample(None)[0].texture.width(), 2);
+    assert!(mixer.set_texture("absent", None).is_err());
+    f["clips"][0]["order"][0]["value"] = json!([1, 1]);
+    assert!(open(&f).is_err());
+}

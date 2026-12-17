@@ -59,3 +59,18 @@ fn start(bytes: &[u8]) -> Result<Mixer, String> {
 正向重播或切换片段立即交付一次第 0 帧事件。继续播放和直接 seek 不触发事件。正向推进在 (旧帧, 新帧] 触发，倒放在 [新帧, 旧帧) 触发。跨多圈时按照经过顺序投递，循环边界正向先终点后起点，反向先起点后终点。Rust 的 tick 在暂停时不推进。单次跨过 65,536 个以上循环标记会拒绝该次推进，可以改为 seek 或将步长拆小。
 
 非循环时动作包在末尾保留最后一个可见帧，工程可以采到作者在终点写入的额外姿势。相同整数帧的顶点对照与透明度验证方法见编辑器仓库 docs/QA.md。
+
+## 挂点与控制
+
+`Mixer` 在切换后的姿势上施加工程空间目标。名称必须唯一。权重范围 0 到 1，释放后恢复动画。绝对锁定和固定点拒绝直接控制。姿势受关节约束，目标超出可达范围时以实际挂点为准。
+
+```rust
+mixer.set_target("左腕", [20., 50.], 0.75)?;
+let [x, y, radians] = mixer.marker("左腕", Some("左肘"), [4., 0.])?;
+mixer.release_target("左腕")?;
+mixer.set_texture("左鞋", Some(image::open("shoe.png").map_err(|e| e.to_string())?.to_rgba8()))?;
+let draws = mixer.sample(None);
+mixer.set_texture("左鞋", None)?;
+```
+
+`Project::marker(time, name)` 按上游到当前点的方向返回变换。烘焙包可用 `Player::marker(frame, name)` 读取可选逐帧值。绘制指令已按当前帧的顺序排列。烘焙动作无法重新解算锚点。

@@ -28,6 +28,8 @@ struct Document {
 }
 #[derive(Deserialize)]
 struct Pin {
+    #[serde(default)]
+    title: String,
     p: V,
     fixed: bool,
     #[serde(default)]
@@ -54,6 +56,8 @@ impl Pin {
 
 #[derive(Deserialize)]
 struct Clip {
+    #[serde(default)]
+    order: Vec<crate::OrderKey>,
     title: String,
     length: usize,
     fps: u32,
@@ -151,6 +155,7 @@ impl Project {
                 && p.curve.valid()
         };
         for clip in &mut doc.clips {
+            crate::check_order(&clip.order, doc.layers.len(), clip.length)?;
             clip.frames.sort_by_key(|k| k.frame);
             if clip.title.is_empty()
                 || !names.insert(clip.title.clone())
@@ -303,21 +308,44 @@ impl Project {
             .filter(|(_, pin)| !pin.locked)
             .filter_map(|(i, p)| sample(&p.tracks.get(&clip.title)?.p, t, V::lerp).map(|v| (i, v)))
             .collect();
-        if let [(id, target)] = targets.as_slice() {
+        self.apply_targets(p, &targets);
+        state
+    }
+    fn apply_targets(&self, p: &mut [V], targets: &[(usize, V)]) {
+        if let [(id, target)] = targets {
             if self.limb(p, *id, *target) {
-                return state;
+                return;
             }
         }
         if !targets.is_empty() {
-            self.place(p, &targets);
+            self.place(p, targets);
             if self.doc.mode != 2 {
-                self.project(p, 64, &targets);
+                self.project(p, 64, targets);
             }
             self.project(p, 48, &[]);
         }
-        state
     }
 
+    /// Named project-space pose in the same orientation as a baked marker.
+    pub fn marker(&self, time: f32, name: &str) -> Option<[f32; 3]> {
+        let mut ids = self
+            .doc
+            .points
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| !name.is_empty() && p.title == name);
+        let (i, pin) = ids.next()?;
+        if ids.next().is_some() {
+            return None;
+        }
+        let points = self.state(super::wrap(time, self.len())).positions;
+        let p = points[i];
+        let a = pin.parent.map_or(0., |j| {
+            let d = p - points[j];
+            d.y.atan2(d.x)
+        });
+        Some([p.x, p.y, a])
+    }
     /// Return the anchor positions in project space, in document order.
     pub fn anchors(&self, time: f32) -> Vec<Point> {
         self.state(super::wrap(time, self.len()))
@@ -370,10 +398,8 @@ impl Project {
     }
 
     fn draw_pose(&self, t: f32, skin: Option<&str>, state: &mixer::Pose) -> Vec<Draw<'_>> {
-        self.doc
-            .layers
-            .iter()
-            .enumerate()
+        crate::order(&self.clip().order, self.doc.layers.len(), t as usize)
+            .map(|i| (i, &self.doc.layers[i]))
             .filter(|(_, l)| l.visible)
             .map(|(i, l)| {
                 let mixer::Properties {

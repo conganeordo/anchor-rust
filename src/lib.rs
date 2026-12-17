@@ -10,7 +10,39 @@ pub use transport::{Animation, Playback, Tick};
 pub type Point = [f32; 2];
 
 #[derive(Deserialize)]
+enum OrderCurve {
+    #[serde(rename = "step")]
+    Step,
+}
+#[derive(Deserialize)]
+pub(crate) struct OrderKey {
+    #[serde(rename = "curve")]
+    _curve: Option<OrderCurve>,
+    t: usize,
+    value: Vec<usize>,
+}
+fn check_order(keys: &[OrderKey], layers: usize, end: usize) -> Result<(), String> {
+    let mut prev = None;
+    for k in keys {
+        let mut ids = k.value.clone();
+        ids.sort_unstable();
+        if k.t > end || prev.is_some_and(|p| p >= k.t) || ids.into_iter().ne(0..layers) {
+            return Err("invalid draw order".into());
+        }
+        prev = Some(k.t);
+    }
+    Ok(())
+}
+fn order(keys: &[OrderKey], layers: usize, frame: usize) -> impl Iterator<Item = usize> + '_ {
+    let key = keys.iter().rev().find(|k| k.t <= frame);
+    (0..layers).map(move |i| key.map_or(i, |k| k.value[i]))
+}
+#[derive(Deserialize)]
 struct Pack {
+    #[serde(default)]
+    order: Vec<OrderKey>,
+    #[serde(default)]
+    markers: Vec<HashMap<String, [f32; 3]>>,
     anchor_motion: u32,
     name: String,
     fps: u32,
@@ -62,6 +94,10 @@ impl Player {
         {
             return Err("invalid motion header".into());
         }
+        check_order(&p.order, p.layers.len(), p.frames.len())?;
+        if !p.markers.is_empty() && p.markers.len() != p.frames.len() {
+            return Err("invalid marker count".into());
+        }
         for layer in &mut p.layers {
             if layer.uv.len() < 3
                 || layer.triangles.is_empty()
@@ -101,6 +137,17 @@ impl Player {
         }
         Ok(Self(p))
     }
+    pub fn marker_names(&self) -> impl Iterator<Item = &str> {
+        self.0
+            .markers
+            .first()
+            .into_iter()
+            .flat_map(|row| row.keys().map(String::as_str))
+    }
+    /// Project-space x, y and rotation in radians at a baked frame.
+    pub fn marker(&self, frame: usize, name: &str) -> Option<[f32; 3]> {
+        self.0.markers.get(frame)?.get(name).copied()
+    }
     pub fn name(&self) -> &str {
         &self.0.name
     }
@@ -132,10 +179,8 @@ impl Player {
             (i + 1).min(self.len() - 1)
         }];
         let t = f.fract();
-        self.0
-            .layers
-            .iter()
-            .enumerate()
+        order(&self.0.order, self.0.layers.len(), i)
+            .map(|j| (j, &self.0.layers[j]))
             .map(|(j, l)| {
                 let (x, y) = (&a[j], &b[j]);
                 let variant = skin

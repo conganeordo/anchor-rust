@@ -17,6 +17,17 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut at = String::new();
     let mut count = 0;
     for t in 0..project.len() {
+        for name in reference.marker_names() {
+            let m = reference.marker(t, name).ok_or("missing baked marker")?;
+            let p = project
+                .marker(t as f32, name)
+                .ok_or("missing live marker")?;
+            assert!(
+                (m[0] - p[0]).hypot(m[1] - p[1]) < 0.01,
+                "marker {name} frame {t}"
+            );
+            assert!((m[2] - p[2]).cos() > 0.99999);
+        }
         let a = project.sample(t as f32, None);
         let b = reference.sample(t as f32, None);
         assert_eq!(a.len(), b.len());
