@@ -1,0 +1,43 @@
+# Anchor · Rust 运行时
+
+MIT。运行 `cargo test --locked`，使用 `cargo build --release --locked` 构建命令行和库。
+
+## Rust
+
+在便携包根目录下执行，源码环境可用 `cargo run --release --locked --` 替代程序名。
+
+```powershell
+.\anchor-runtime.exe samples/lamp.anchor.json --list
+.\anchor-runtime.exe samples/lamp.anchor.json frame.png 24
+.\anchor-runtime.exe samples/lamp.motion.json loop.gif
+.\anchor-runtime.exe samples/lamp.anchor.json crop.png 12.5 --size 640x480 --center 15,0 --height 460
+```
+
+第三个位置参数是帧号，第四个是套装名。--clip 指定工程片段，默认使用保存时的活动片段。未知套装在未定义它的层上沿用当前贴图。CLI 默认取景中心为原点、高度 512 个单位，PNG 默认输出 1024 方图，GIF 默认 512 方图。CLI 不自动套用编辑器的导出范围或音频设置。GIF 按累计时长分配百分之一秒的帧间隔，超过 100 fps 会拒绝。
+
+将仓库作为 Cargo path 依赖，包名 `anchor-runtime`。Project::load 解析工程，Player::load 解析烘焙动作。下面的代码演示独立播放时钟。可让多个实例借用同一个只读动画。
+
+```rust
+use anchor_runtime::{Playback, Project, render_draws};
+
+fn update(bytes: &[u8]) -> Result<(), String> {
+    let project = Project::load(bytes)?;
+    let mut clock = Playback::new(&project);
+    clock.play(true);
+    let tick = clock.tick(1.0 / 60.0)?;
+    for name in tick.events {
+        println!("{name}");
+    }
+    let draws = clock.sample(None);
+    let _pixels = render_draws(draws, 640, 480, 1.0, [0.0, 0.0])?;
+    Ok(())
+}
+```
+
+实际游戏中在加载时建立工程和时钟，每次更新仅调用 tick 和 sample。Draw 提供顶点、UV、三角形、贴图和透明度，宿主可以用自己的 GPU 渲染。Project 另有 clips、select_clip 和 anchors。项目自定义插件无法由 Rust 直接执行，遇到启用的未知效果将返回错误，可先通过编辑器烘焙。
+
+## 事件语义
+
+直接 seek 不触发事件。正向推进在 (旧帧, 新帧] 触发，倒放在 [新帧, 旧帧) 触发。跨多圈时按照经过顺序投递，循环边界正向先终点后起点，反向先起点后终点。Rust 的 tick 在暂停时不推进。单次跨过 65,536 个以上循环标记会拒绝该次推进，可以改为 seek 或将步长拆小。
+
+非循环时动作包在末尾保留最后一个可见帧，工程可以采到作者在终点写入的额外姿势。相同整数帧的顶点对照与透明度验证方法见编辑器仓库 docs/QA.md。
