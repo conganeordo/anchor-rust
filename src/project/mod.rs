@@ -1,7 +1,7 @@
 //! Evaluation of editable version 2 Anchor documents. No Godot process or
 //! pre-baked animation is needed. All sample state is local to the call.
 mod mixer;
-pub use mixer::Mixer;
+pub use mixer::{Mixer, Overlay};
 mod math;
 mod mesh;
 mod solver;
@@ -48,12 +48,6 @@ struct Pin {
     #[serde(default)]
     tracks: HashMap<String, PinTracks>,
 }
-impl Pin {
-    fn anchored(&self) -> bool {
-        self.fixed || self.locked || self.block
-    }
-}
-
 #[derive(Deserialize)]
 struct Clip {
     #[serde(default)]
@@ -183,6 +177,7 @@ impl Project {
                 })
                 || !(0.01..=100.).contains(&p.mass)
                 || !(0.01..=100.).contains(&p.influence)
+                || (p.parent.is_none() && p.tracks.values().any(|v| !v.relative.is_empty()))
                 || !valid_tracks(&p.tracks, &doc.clips, PinTracks::valid)
             {
                 return Err(format!("invalid anchor {i}"));
@@ -204,7 +199,8 @@ impl Project {
         }
         let mut edges = Vec::new();
         for l in &mut doc.layers {
-            if l.ids.len() != l.local.len()
+            if l.effects.iter().any(|fx| !fx.valid_animation(&doc.clips))
+                || l.ids.len() != l.local.len()
                 || l.ids.iter().any(|i| *i >= n)
                 || l.size.x <= 0.
                 || l.size.y <= 0.
@@ -267,7 +263,10 @@ impl Project {
     }
 
     fn state(&self, t: f32) -> State {
-        let clip = self.clip();
+        self.clip_state(self.clip(), t)
+    }
+    fn clip_state(&self, clip: &Clip, t: f32) -> State {
+        let solver = self.solver(clip, t);
         let keys = &clip.frames;
         let index = keys.partition_point(|k| k.frame as f32 <= t);
         let left = keys.get(index.saturating_sub(1));
@@ -284,9 +283,10 @@ impl Project {
             }
         };
         let p = &mut state.positions;
-        for (v, pin) in p.iter_mut().zip(&self.doc.points) {
+        for (i, v) in p.iter_mut().enumerate() {
+            let pin = solver.control(i);
             if pin.locked {
-                *v = pin.p;
+                *v = pin.world;
             }
         }
         if let (Some(a), Some(b)) = (left, keys.get(index)) {
@@ -295,13 +295,13 @@ impl Project {
                     .pose
                     .curve
                     .factor((t - a.frame as f32) / (b.frame - a.frame) as f32);
-                for ((x, y), pin) in p.iter_mut().zip(&b.pose.p).zip(&self.doc.points) {
-                    if pin.locked {
+                for (i, (x, y)) in p.iter_mut().zip(&b.pose.p).enumerate() {
+                    if solver.control(i).locked {
                         continue;
                     }
                     *x = x.lerp(*y, u);
                 }
-                self.project(p, 48, &[]);
+                solver.project(p, 48, &[]);
             }
         }
         let targets: Vec<_> = self
@@ -309,27 +309,27 @@ impl Project {
             .points
             .iter()
             .enumerate()
-            .filter(|(_, pin)| !pin.locked)
+            .filter(|(i, _)| !solver.control(*i).locked)
             .filter_map(|(i, p)| sample(&p.tracks.get(&clip.title)?.p, t, V::lerp).map(|v| (i, v)))
             .collect();
-        self.apply_targets(p, &targets);
+        solver.apply_targets(p, &targets);
+        let relative: Vec<_> = self
+            .doc
+            .points
+            .iter()
+            .enumerate()
+            .filter_map(|(i, pin)| {
+                let ctrl = solver.control(i);
+                if ctrl.locked || !ctrl.follow {
+                    return None;
+                }
+                let offset = sample(&pin.tracks.get(&clip.title)?.relative, t, V::lerp)?;
+                Some((i, p[pin.parent?] + offset))
+            })
+            .collect();
+        solver.apply_targets(p, &relative);
         state
     }
-    fn apply_targets(&self, p: &mut [V], targets: &[(usize, V)]) {
-        if let [(id, target)] = targets {
-            if self.limb(p, *id, *target) {
-                return;
-            }
-        }
-        if !targets.is_empty() {
-            self.place(p, targets);
-            if self.doc.mode != 2 {
-                self.project(p, 64, targets);
-            }
-            self.project(p, 48, &[]);
-        }
-    }
-
     /// Named project-space pose in the same orientation as a baked marker.
     pub fn marker(&self, time: f32, name: &str) -> Option<[f32; 3]> {
         let mut ids = self
@@ -370,7 +370,10 @@ impl Project {
     }
 
     fn pose_at(&self, t: f32) -> mixer::Pose {
-        let state = self.state(t);
+        self.clip_pose(self.clip(), t)
+    }
+    fn clip_pose(&self, clip: &Clip, t: f32) -> mixer::Pose {
+        let state = self.clip_state(clip, t);
         let properties = self
             .doc
             .layers
@@ -381,7 +384,7 @@ impl Project {
                 let mut opacity = l.base_opacity.unwrap_or(l.opacity);
                 let mut turn = l.base_turn.unwrap_or(l.turn);
                 let mut magnify = l.base_magnify.unwrap_or(l.magnify);
-                if let Some(keys) = l.tracks.get(self.name()) {
+                if let Some(keys) = l.tracks.get(&clip.title) {
                     variant = sample(&keys.variant, t, |a, _, _| a).unwrap_or(variant);
                     opacity = scalar(&keys.opacity, t, opacity);
                     turn = scalar(&keys.turn, t, turn);

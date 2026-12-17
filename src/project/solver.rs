@@ -16,7 +16,58 @@ impl Edge {
     }
 }
 const EPS: f32 = 0.00001;
+pub(super) struct Solver<'a> {
+    project: &'a Project,
+    clip: &'a super::Clip,
+    t: f32,
+}
 impl Project {
+    pub(super) fn solver<'a>(&'a self, clip: &'a super::Clip, t: f32) -> Solver<'a> {
+        Solver {
+            project: self,
+            clip,
+            t,
+        }
+    }
+}
+impl std::ops::Deref for Solver<'_> {
+    type Target = Project;
+    fn deref(&self) -> &Project {
+        self.project
+    }
+}
+impl Solver<'_> {
+    pub(super) fn control(&self, i: usize) -> super::tracks::Control {
+        let p = &self.doc.points[i];
+        p.tracks
+            .get(&self.clip.title)
+            .and_then(|k| k.at(self.t))
+            .unwrap_or(super::tracks::Control {
+                follow: p.follow.unwrap_or(true),
+                locked: p.locked,
+                block: p.block,
+                world: p.p,
+            })
+    }
+    pub(super) fn anchored(&self, i: usize) -> bool {
+        let c = self.control(i);
+        self.doc.points[i].fixed || c.locked || c.block
+    }
+    pub(super) fn apply_targets(&self, p: &mut [V], targets: &[(usize, V)]) {
+        if let [(id, target)] = targets {
+            if self.limb(p, *id, *target) {
+                return;
+            }
+        }
+        if !targets.is_empty() {
+            self.place(p, targets);
+            if self.doc.mode != 2 {
+                self.project(p, 64, targets);
+            }
+            self.project(p, 48, &[]);
+        }
+    }
+
     fn neighbors(&self, i: usize) -> Vec<(usize, f32)> {
         let mut neighbors = Vec::<(usize, f32)>::new();
         for e in &self.edges {
@@ -39,7 +90,7 @@ impl Project {
         }
         for (i, pin) in self.doc.points.iter().enumerate() {
             if let Some(parent) = pin.parent {
-                if !explicit[i] && !pin.fixed && !pin.locked && pin.follow.unwrap_or(true) {
+                if !explicit[i] && !pin.fixed && !self.control(i).locked && self.control(i).follow {
                     children[parent].push(i);
                 }
             }
@@ -54,14 +105,14 @@ impl Project {
         }
     }
     fn stationary(&self, positions: &[V], i: usize) -> bool {
-        if self.doc.points[i].anchored() {
+        if self.anchored(i) {
             return true;
         }
         for layer in &self.doc.layers {
             if layer.soft || !layer.ids.contains(&i) {
                 continue;
             }
-            let mut fixed = layer.ids.iter().filter(|&&k| self.doc.points[k].anchored());
+            let mut fixed = layer.ids.iter().filter(|&&k| self.anchored(k));
             if let Some(&base) = fixed.next() {
                 if fixed.any(|&k| (positions[k] - positions[base]).sq() > EPS) {
                     return true;
@@ -75,7 +126,7 @@ impl Project {
         let mut queue = vec![i];
         seen[i] = true;
         while let Some(k) = queue.pop() {
-            if self.doc.points[k].locked || self.doc.points[k].block {
+            if self.control(k).locked || self.control(k).block {
                 return true;
             }
             if self.doc.points[k].rail.is_some() {
@@ -102,14 +153,14 @@ impl Project {
     pub(super) fn limb(&self, p: &mut [V], id: usize, target: V) -> bool {
         let points = &self.doc.points;
         let end = &points[id];
-        if end.anchored() || end.rail.is_some() || end.hinge.is_some() {
+        if self.anchored(id) || end.rail.is_some() || end.hinge.is_some() {
             return false;
         }
         let [(j, b)] = self.neighbors(id)[..] else {
             return false;
         };
         let joint = &points[j];
-        if joint.anchored() || joint.rail.is_some() {
+        if self.anchored(j) || joint.rail.is_some() {
             return false;
         }
         let mut links = self.neighbors(j);
@@ -199,7 +250,8 @@ impl Project {
             .doc
             .points
             .iter()
-            .map(|a| if a.anchored() { 0. } else { 1. / a.mass })
+            .enumerate()
+            .map(|(i, a)| if self.anchored(i) { 0. } else { 1. / a.mass })
             .collect();
         for &(i, _) in held {
             mobility[i] = 0.;
@@ -258,7 +310,7 @@ impl Project {
                     }
                 }
                 if let (Some(origin), Some(angle)) = (pin.rail, pin.axis) {
-                    if !pin.anchored() {
+                    if !self.anchored(i) {
                         let axis = v(1., 0.).rotate(angle.to_radians());
                         let shift = p[i] - origin;
                         let delta = axis * axis.dot(shift) - shift;

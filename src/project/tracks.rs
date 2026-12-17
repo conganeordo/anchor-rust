@@ -51,13 +51,28 @@ impl Curve {
 #[derive(Deserialize)]
 pub(super) struct Key<T> {
     t: usize,
-    value: T,
+    pub value: T,
     curve: Curve,
 }
 #[derive(Deserialize, Default)]
 #[serde(default, deny_unknown_fields)]
 pub(super) struct PinTracks {
     pub p: Vec<Key<V>>,
+    pub relative: Vec<Key<V>>,
+    pub control: Vec<Key<Control>>,
+}
+#[derive(Deserialize, Clone, Copy)]
+pub(super) struct Control {
+    pub follow: bool,
+    pub block: bool,
+    pub locked: bool,
+    pub world: V,
+}
+impl PinTracks {
+    pub fn at(&self, t: f32) -> Option<Control> {
+        let i = self.control.partition_point(|k| k.t as f32 <= t);
+        i.checked_sub(1).map(|j| self.control[j].value)
+    }
 }
 #[derive(Deserialize, Default)]
 #[serde(default, deny_unknown_fields)]
@@ -67,7 +82,7 @@ pub(super) struct LayerTracks {
     pub turn: Vec<Key<f32>>,
     pub magnify: Vec<Key<f32>>,
 }
-fn valid<T>(keys: &[Key<T>], n: usize) -> bool {
+pub(super) fn valid<T>(keys: &[Key<T>], n: usize) -> bool {
     keys.windows(2).all(|pair| pair[0].t < pair[1].t)
         && keys
             .iter()
@@ -87,6 +102,12 @@ pub(super) fn valid_tracks<T>(
 impl PinTracks {
     pub fn valid(&self, n: usize) -> bool {
         valid(&self.p, n)
+            && valid(&self.relative, n)
+            && valid(&self.control, n)
+            && self
+                .control
+                .iter()
+                .all(|k| matches!(&k.curve,Curve::Named(c) if c=="step"))
     }
 }
 impl LayerTracks {

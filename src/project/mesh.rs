@@ -7,6 +7,11 @@ use std::f64::consts::TAU;
 
 #[derive(Deserialize)]
 pub(super) struct Effect {
+    #[serde(default)]
+    tracks: std::collections::HashMap<
+        String,
+        std::collections::HashMap<String, Vec<super::tracks::Key<f32>>>,
+    >,
     id: String,
     amount: f64,
     cycles: f64,
@@ -16,6 +21,19 @@ pub(super) struct Effect {
     y: f32,
 }
 impl Effect {
+    pub(super) fn valid_animation(&self, clips: &[super::Clip]) -> bool {
+        super::tracks::valid_tracks(&self.tracks, clips, |lanes, n| {
+            lanes.iter().all(|(name, keys)| {
+                matches!(name.as_str(), "amount" | "cycles" | "damping" | "x" | "y")
+                    && super::tracks::valid(keys, n)
+                    && keys.iter().all(|k| match name.as_str() {
+                        "cycles" => (1.0..=100.).contains(&k.value),
+                        "damping" => (0.01..=5.).contains(&k.value),
+                        _ => k.value.is_finite(),
+                    })
+            })
+        })
+    }
     fn validate(&self) -> Result<(), String> {
         if !(1.0..=100.).contains(&self.cycles) || !(0.01..=5.).contains(&self.damping) {
             return Err("invalid effect parameters".into());
@@ -34,10 +52,23 @@ impl Effect {
         Ok(())
     }
     fn apply(&self, l: &Layer, verts: &mut [V], center: V, r: &Project, t: f32) {
-        let phase = TAU * t as f64 * self.cycles / r.len() as f64;
-        let ratio = self.cycles * r.fps() as f64 / (r.len() as f64 * 1.6);
-        let (a, b) = (1. - ratio * ratio, 2. * self.damping * ratio);
-        let amp = self.amount / 0.2f64.max(a.hypot(b));
+        let get = |key: &str, default: f64| {
+            self.tracks
+                .get(r.name())
+                .and_then(|lanes| lanes.get(key))
+                .map_or(default, |keys| {
+                    super::tracks::scalar(keys, t, default as f32) as f64
+                })
+        };
+        let fx_amount = get("amount", self.amount);
+        let fx_cycles = get("cycles", self.cycles);
+        let fx_damping = get("damping", self.damping);
+        let fx_x = get("x", self.x as f64) as f32;
+        let fx_y = get("y", self.y as f64) as f32;
+        let phase = TAU * t as f64 * fx_cycles / r.len() as f64;
+        let ratio = fx_cycles * r.fps() as f64 / (r.len() as f64 * 1.6);
+        let (a, b) = (1. - ratio * ratio, 2. * fx_damping * ratio);
+        let amp = fx_amount / 0.2f64.max(a.hypot(b));
         let lag = b.atan2(a);
         for ((vert, &uv), &distance) in verts.iter_mut().zip(&l.uv).zip(&l.distances) {
             let (x, y) = (uv[0] as f64, uv[1] as f64);
@@ -45,23 +76,23 @@ impl Effect {
                 "弹簧" => v((amp * (phase - lag).sin() * y) as f32, 0.),
                 "头发" => v((amp * (phase - lag - 2. * y).sin() * y * y) as f32, 0.),
                 "裙摆" => v(1., 0.35) * (amp * (phase - lag - TAU * x).sin() * y * y) as f32,
-                "重力" => v(0., (self.amount * y * y) as f32),
-                "呼吸" => (*vert - center) * 0.01 * self.amount as f32 * phase.sin() as f32,
+                "重力" => v(0., (fx_amount * y * y) as f32),
+                "呼吸" => (*vert - center) * 0.01 * fx_amount as f32 * phase.sin() as f32,
                 "眨眼" => v(
                     0.,
                     (center.y - vert.y)
-                        * (phase.cos().max(0.).powi(40) * (self.amount / 12.).clamp(0., 1.)) as f32,
+                        * (phase.cos().max(0.).powi(40) * (fx_amount / 12.).clamp(0., 1.)) as f32,
                 ),
                 "圆形碰撞" => {
-                    let d = *vert - v(self.x, self.y);
+                    let d = *vert - v(fx_x, fx_y);
                     let unit = if d.length() > 0. {
                         d.normal()
                     } else {
                         v(0., -1.)
                     };
-                    unit * (self.amount as f32 - d.length()).max(0.)
+                    unit * (fx_amount as f32 - d.length()).max(0.)
                 }
-                "波浪" => v(0., (self.amount * (phase + TAU * x).sin()) as f32),
+                "波浪" => v(0., (fx_amount * (phase + TAU * x).sin()) as f32),
                 _ => V::default(),
             };
             *vert += offset

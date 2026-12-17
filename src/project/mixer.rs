@@ -14,6 +14,24 @@ pub(super) struct Pose {
     pub properties: Vec<Properties>,
 }
 
+/// One manually sampled or phase-synchronized layer. Events stay on the base clip.
+#[derive(Clone, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Overlay {
+    pub clip: String,
+    #[serde(default)]
+    pub pins: Vec<usize>,
+    #[serde(default)]
+    pub layers: Vec<usize>,
+    #[serde(default = "super::one")]
+    pub weight: f32,
+    pub frame: Option<f32>,
+    #[serde(default)]
+    pub additive: bool,
+    #[serde(default)]
+    pub reference: f32,
+}
+
 /// A project with one active timeline and an optional frozen outgoing pose.
 /// Explicit clock updates keep the player independent of a rendering engine.
 pub struct Mixer {
@@ -25,6 +43,8 @@ pub struct Mixer {
     elapsed: f64,
     frame: f64,
     playing: bool,
+    overlays: Vec<(usize, Overlay)>,
+    pub smooth_fade: bool,
     pub speed: f64,
     pub looping: bool,
 }
@@ -40,6 +60,8 @@ impl Mixer {
             elapsed: 0.,
             frame: 0.,
             playing: false,
+            overlays: Vec::new(),
+            smooth_fade: false,
             speed: 1.,
             looping: true,
         }
@@ -120,7 +142,10 @@ impl Mixer {
     fn animated(&self) -> Pose {
         let mut result = self.project.pose_at(self.frame as f32);
         if let Some(from) = &self.source {
-            let u = (self.elapsed / self.duration) as f32;
+            let mut u = (self.elapsed / self.duration) as f32;
+            if self.smooth_fade {
+                u = u * u * (3. - 2. * u)
+            }
             for (v, origin) in result.positions.iter_mut().zip(&from.positions) {
                 *v = origin.lerp(*v, u);
             }
@@ -133,14 +158,17 @@ impl Mixer {
                 b.magnify = a.magnify + (b.magnify - a.magnify) * u;
             }
             if u > 0. {
-                self.project.project(&mut result.positions, 48, &[]);
+                self.solver().project(&mut result.positions, 48, &[]);
             }
         }
         result
     }
+    fn solver(&self) -> super::solver::Solver<'_> {
+        self.project.solver(self.project.clip(), self.frame as f32)
+    }
     fn rigid_selection(&self, id: usize) -> Vec<usize> {
         let mut ids = vec![id];
-        let pins = &self.project.doc.points;
+        let solver = self.solver();
         loop {
             let size = ids.len();
             for layer in &self.project.doc.layers {
@@ -148,8 +176,8 @@ impl Mixer {
                     || !layer
                         .ids
                         .iter()
-                        .any(|i| ids.contains(i) && pins[*i].anchored())
-                    || layer.ids.iter().filter(|i| pins[**i].anchored()).count() < 2
+                        .any(|i| ids.contains(i) && solver.anchored(*i))
+                    || layer.ids.iter().filter(|i| solver.anchored(**i)).count() < 2
                 {
                     continue;
                 }
@@ -164,10 +192,81 @@ impl Mixer {
             }
         }
     }
+    pub fn set_overlays(&mut self, items: Vec<Overlay>) -> Result<(), String> {
+        let mut next = Vec::new();
+        for item in items {
+            let doc = &self.project.doc;
+            let index = doc
+                .clips
+                .iter()
+                .position(|c| c.title == item.clip)
+                .ok_or("unknown overlay")?;
+            let bounds = 0.0..=doc.clips[index].length as f32;
+            let valid = |ids: &[usize], len| {
+                ids.iter()
+                    .enumerate()
+                    .all(|(i, n)| *n < len && !ids[..i].contains(n))
+            };
+            if !bounds.contains(&item.reference)
+                || !bounds.contains(&item.frame.unwrap_or(0.))
+                || !(0.0..=1.).contains(&item.weight)
+                || !valid(&item.pins, doc.points.len())
+                || !valid(&item.layers, doc.layers.len())
+            {
+                return Err("invalid overlay mask, weight or frame".into());
+            }
+            next.push((index, item));
+        }
+        self.overlays = next;
+        Ok(())
+    }
     fn pose(&self) -> Pose {
         let mut pose = self.animated();
+        for (index, item) in &self.overlays {
+            let w = item.weight;
+            if w == 0. {
+                continue;
+            }
+            let clip = &self.project.doc.clips[*index];
+            let t = item
+                .frame
+                .unwrap_or(self.normalized_phase() as f32 * clip.length as f32);
+            let b = self.project.clip_pose(clip, t);
+            let reference = item
+                .additive
+                .then(|| self.project.clip_pose(clip, item.reference));
+            if !item.pins.is_empty() {
+                let mut held = Vec::new();
+                for (i, a) in pose.positions.iter_mut().enumerate() {
+                    if !item.pins.contains(&i) || self.solver().control(i).locked {
+                        held.push((i, *a));
+                    } else {
+                        *a += (b.positions[i] - reference.as_ref().map_or(*a, |r| r.positions[i]))
+                            * w;
+                    }
+                }
+                self.solver().project(&mut pose.positions, 48, &held);
+                for (i, p) in held {
+                    pose.positions[i] = p;
+                }
+            }
+            for &i in &item.layers {
+                let a = &mut pose.properties[i];
+                let dest = b.properties[i];
+                let base = reference.as_ref().map_or(*a, |r| r.properties[i]);
+                if !item.additive && w >= 0.5 {
+                    a.variant = dest.variant;
+                }
+                a.turn += ((dest.turn - base.turn + 180.).rem_euclid(360.) - 180.) * w;
+                a.opacity = (a.opacity + (dest.opacity - base.opacity) * w).clamp(0., 1.);
+                a.magnify = (a.magnify + (dest.magnify - base.magnify) * w).clamp(0.01, 100.);
+            }
+        }
         let mut requested = std::collections::BTreeMap::new();
         for (&id, &(v, w)) in &self.targets {
+            if self.solver().control(id).locked {
+                continue;
+            }
             let delta = (v - pose.positions[id]) * w;
             let group = self.rigid_selection(id);
             if group.iter().any(|i| {
@@ -184,7 +283,7 @@ impl Mixer {
             }
         }
         let targets: Vec<_> = requested.into_iter().collect();
-        self.project.apply_targets(&mut pose.positions, &targets);
+        self.solver().apply_targets(&mut pose.positions, &targets);
         pose
     }
     fn pin(&self, name: &str) -> Result<usize, String> {
@@ -204,7 +303,7 @@ impl Mixer {
         let i = self.pin(name)?;
         if self.rigid_selection(i).iter().any(|&j| {
             let a = &self.project.doc.points[j];
-            a.locked || a.fixed
+            self.solver().control(j).locked || a.fixed
         }) || !pos.iter().all(|x| x.is_finite())
             || !(0.0..=1.).contains(&weight)
         {

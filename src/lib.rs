@@ -3,7 +3,7 @@ mod project;
 mod transport;
 use base64::{engine::general_purpose::STANDARD, Engine};
 use image::{GenericImageView, Pixel, Rgba, RgbaImage};
-pub use project::{Mixer, Project};
+pub use project::{Mixer, Overlay, Project};
 use serde::Deserialize;
 use std::collections::HashMap;
 pub use transport::{Animation, Playback, Tick};

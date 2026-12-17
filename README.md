@@ -91,3 +91,9 @@ python python/examples/procedural.py ../anchor-editor/examples/gallery/spider.an
 ```
 
 Project(path) 读取磁盘文件并保留版本，调用 derive、keyframe、order 将操作暂存在 ops 中。apply(dry_run=True) 预演，save_as(path) 生成新副本。connect(directory) 连接指定本地会话。会话写入需显式启用，先预演再调用 apply()，可通过 undo() 恢复。AnchorError.index 表示批次内的错误位置。
+
+## 局部动作
+
+通过 Mixer::set_overlays 传入 Vec<Overlay>。例如用 serde_json 从 `[{"clip":"combat","pins":[12,13],"layers":[5],"weight":0.6,"frame":8}]` 反序列化，以空列表移除。索引仅适用于 Orbit Cat 示例，按工程调整。Mixer.smooth_fade 可切换平滑过渡。详见 anchor-spec/PLAYBACK.md。
+
+在 anchor-orbit 运行 tests/overlays.gd 并在 -- 后传绝对输出文件名，再从本仓库运行 `cargo run --locked --release --example compare_overlays -- ../anchor-orbit/art/Orbit.anchor.json samples.json`，将 samples.json 替换为输出路径。
