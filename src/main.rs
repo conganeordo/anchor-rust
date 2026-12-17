@@ -1,3 +1,4 @@
+mod automation;
 use anchor_runtime::{render_draws, Animation, Player, Project};
 use image::{
     codecs::gif::{GifEncoder, Repeat},
@@ -18,8 +19,16 @@ fn main() -> Result<(), Box<dyn Error>> {
     let Some(input) = args.next() else {
         return Err(USAGE.into());
     };
+    if matches!(
+        input.as_str(),
+        "inspect" | "validate" | "preview" | "apply" | "export" | "session"
+    ) && !std::path::Path::new(&input).is_file()
+    {
+        automation::run(&input, args);
+        return Ok(());
+    }
     if input == "--help" || input == "-h" {
-        println!("{USAGE}");
+        println!("{USAGE}\n{}", automation::HELP);
         return Ok(());
     }
     let output = args.next().ok_or(USAGE)?;

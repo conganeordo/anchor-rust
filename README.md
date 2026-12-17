@@ -78,3 +78,16 @@ mixer.set_texture("左鞋", None)?;
 ## 周期相位
 
 `normalized_phase()` 返回当前帧除以片段长度。`seek_phase(phase)` 按归一化位置静默跳转，循环时取模，单次播放时限制在 0 到 1。`play_synced(name, seconds)` 在目标片段的对应相位开始混合，不重新触发第 0 帧事件。普通起播沿用 `play_clip`。支撑期不同的步态可由游戏再调用 `seek_phase` 对齐脚步。
+
+## 创作自动化
+
+原有列举、渲染和播放功能仍可独立运行。新增创作命令复用编辑器的 GDScript 逻辑。设置 GODOT 为 Godot 4.8 可执行文件，ANCHOR_EDITOR 为同步好插件的 anchor-editor 根目录。图片需要图形环境。使用 anchor-runtime --help 查看入口，完整参数和会话权限见 anchor-editor/skills/anchor/commands.md。
+
+从本目录运行 `python -m pip install ./python` 安装外部 SDK，将 release 版 anchor-runtime 放入 PATH 或设置 ANCHOR_CLI。以下两个脚本调用示例会生成新工程，目标文件必须不存在。
+
+```sh
+python python/examples/procedural.py ../anchor-orbit/art/Orbit.anchor.json breathing.anchor.json
+python python/examples/procedural.py ../anchor-editor/examples/gallery/spider.anchor.json stride.anchor.json --spider
+```
+
+Project(path) 读取磁盘文件并保留版本，调用 derive、keyframe、order 将操作暂存在 ops 中。apply(dry_run=True) 预演，save_as(path) 生成新副本。connect(directory) 连接指定本地会话。会话写入需显式启用，先预演再调用 apply()，可通过 undo() 恢复。AnchorError.index 表示批次内的错误位置。
