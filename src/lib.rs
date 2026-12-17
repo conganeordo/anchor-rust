@@ -250,7 +250,9 @@ pub fn render_draws(
         return Err("invalid viewport".into());
     }
     let mut img = RgbaImage::new(width, height);
-    let mut seen = vec![0usize; width as usize * height as usize];
+    // One byte per pixel instead of a machine word. A fresh epoch is
+    // required before layer marks wrap back to 1.
+    let mut seen = vec![0u8; width as usize * height as usize];
     for (index, mut draw) in draws.into_iter().enumerate() {
         if draw.vertices.len() != draw.uv.len()
             || draw.indices.iter().any(|i| *i >= draw.vertices.len())
@@ -263,8 +265,12 @@ pub fn render_draws(
             p[0] = (p[0] - center[0]) * scale + 0.5 * width as f32;
             p[1] = (p[1] - center[1]) * scale + 0.5 * height as f32;
         }
+        let mark = (index % 255 + 1) as u8;
+        if mark == 1 && index != 0 {
+            seen.fill(0);
+        }
         for tri in draw.indices.as_chunks::<3>().0 {
-            triangle(&mut img, &draw, tri, &mut seen, index + 1);
+            triangle(&mut img, &draw, tri, &mut seen, mark);
         }
     }
     Ok(img)
@@ -275,7 +281,7 @@ fn sub(a: Point, b: Point) -> Point {
 fn cross(a: Point, b: Point) -> f32 {
     a[0] * b[1] - a[1] * b[0]
 }
-fn triangle(img: &mut RgbaImage, d: &Draw<'_>, ids: &[usize], seen: &mut [usize], mark: usize) {
+fn triangle(img: &mut RgbaImage, d: &Draw<'_>, ids: &[usize], seen: &mut [u8], mark: u8) {
     let (i, j, k) = (ids[0], ids[1], ids[2]);
     let (a, b, c) = (d.vertices[i], d.vertices[j], d.vertices[k]);
     let (ab, ac) = (sub(b, a), sub(c, a));
@@ -322,6 +328,27 @@ fn triangle(img: &mut RgbaImage, d: &Draw<'_>, ids: &[usize], seen: &mut [usize]
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn coverage_marks_wrap_without_dropping_pixels() {
+        let red = RgbaImage::from_pixel(1, 1, Rgba([255, 0, 0, 255]));
+        let blue = RgbaImage::from_pixel(1, 1, Rgba([0, 0, 255, 255]));
+        // Layer 256 reuses layer 1's mark. Intermediate layers are offscreen.
+        let draws = (0..256)
+            .map(|i| {
+                let x = if i == 0 || i == 255 { 0. } else { 20. };
+                Draw {
+                    name: "patch",
+                    vertices: vec![[x, 0.], [x + 4., 0.], [x, 4.]],
+                    uv: &[[0., 0.]; 3],
+                    indices: &[0, 1, 2],
+                    texture: if i == 255 { &blue } else { &red },
+                    opacity: 1.,
+                }
+            })
+            .collect();
+        let img = render_draws(draws, 8, 8, 1., [0.; 2]).unwrap();
+        assert_eq!(img.get_pixel(4, 4), blue.get_pixel(0, 0));
+    }
     #[test]
     fn invalid_input() {
         assert!(Player::load(b"{}").is_err());

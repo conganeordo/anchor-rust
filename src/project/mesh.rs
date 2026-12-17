@@ -39,7 +39,7 @@ impl Effect {
         let (a, b) = (1. - ratio * ratio, 2. * self.damping * ratio);
         let amp = self.amount / 0.2f64.max(a.hypot(b));
         let lag = b.atan2(a);
-        for (vert, &uv) in verts.iter_mut().zip(&l.uv) {
+        for ((vert, &uv), &distance) in verts.iter_mut().zip(&l.uv).zip(&l.distances) {
             let (x, y) = (uv[0] as f64, uv[1] as f64);
             let offset = match self.id.as_str() {
                 "弹簧" => v((amp * (phase - lag).sin() * y) as f32, 0.),
@@ -64,7 +64,12 @@ impl Effect {
                 "波浪" => v(0., (self.amount * (phase + TAU * x).sin()) as f32),
                 _ => V::default(),
             };
-            *vert += offset * (l.distance(uv, 18.) / 18.).min(1.);
+            *vert += offset
+                * if l.local.is_empty() {
+                    1.
+                } else {
+                    (distance / 18.).min(1.)
+                };
         }
     }
 }
@@ -130,7 +135,17 @@ impl Fit {
         } else {
             1.
         };
-        dst + self.offset.rotate(cs.y.atan2(cs.x)) * scale
+        // cs is the unnormalized (cos, sin) of the fit. Avoid a round
+        // trip through atan2/sin_cos, including at near-degenerate poses.
+        let length = cs.length();
+        if length == 0. || !length.is_finite() {
+            return dst + self.offset.rotate(cs.y.atan2(cs.x)) * scale;
+        }
+        let axis = cs / length;
+        dst + v(
+            self.offset.x * axis.x - self.offset.y * axis.y,
+            self.offset.x * axis.y + self.offset.y * axis.x,
+        ) * scale
     }
 }
 
@@ -184,6 +199,18 @@ impl Layer {
             }
             _ => return Err("incomplete custom mesh".into()),
         }
+        if self.wind || !self.effects.is_empty() {
+            self.distances = self
+                .uv
+                .iter()
+                .map(|&uv| self.distance(uv, self.pixel(uv).y))
+                .collect();
+        }
+        if self.ids.len() > 1 && (!flexible || self.weights.is_some()) {
+            self.rigid = [V::default(), v(self.size.x, 0.), v(0., self.size.y)]
+                .map(|x| Fit::new(self, pins, x, false))
+                .into();
+        }
         if flexible {
             self.fits = self
                 .uv
@@ -212,9 +239,16 @@ impl Layer {
             &[id] => p[id] + (x - self.local[0]).rotate(self.angle + turn.to_radians()) * magnify,
             _ => Fit::new(self, &r.doc.points, x, soft).eval(&self.ids, p, stretch),
         };
-        let base = warp(V::default(), false);
-        let dx = warp(v(self.size.x, 0.), false) - base;
-        let dy = warp(v(0., self.size.y), false) - base;
+        let [base, right, bottom] = if self.ids.len() <= 1 {
+            [V::default(), v(self.size.x, 0.), v(0., self.size.y)].map(|x| warp(x, false))
+        } else if self.rigid.is_empty() {
+            // Fully flexible, no painted rigid contribution.
+            [V::default(); 3]
+        } else {
+            std::array::from_fn(|i| self.rigid[i].eval(&self.ids, p, stretch))
+        };
+        let dx = right - base;
+        let dy = bottom - base;
         let rigid = |uv: Point| base + dx * uv[0] + dy * uv[1];
         let mut verts: Vec<_> = self
             .uv
@@ -229,8 +263,7 @@ impl Layer {
             })
             .collect();
         if self.wind {
-            for (vert, &uv) in verts.iter_mut().zip(&self.uv) {
-                let dist = self.distance(uv, self.pixel(uv).y);
+            for ((vert, &uv), &dist) in verts.iter_mut().zip(&self.uv).zip(&self.distances) {
                 let phase = TAU * t as f64 / r.len() as f64 - uv[1] as f64 * 3. + uv[0] as f64 * 2.;
                 *vert += v(0.7, 1.) * (dist * 0.18).min(14.) * phase.sin() as f32;
             }

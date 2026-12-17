@@ -120,6 +120,10 @@ struct Layer {
     pixels: Vec<RgbaImage>,
     #[serde(skip)]
     fits: Vec<mesh::Fit>,
+    #[serde(skip)]
+    rigid: Vec<mesh::Fit>,
+    #[serde(skip)]
+    distances: Vec<f32>,
 }
 struct State {
     positions: Vec<V>,
