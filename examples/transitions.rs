@@ -10,6 +10,7 @@ struct Record {
     events: Vec<String>,
     frame: f64,
     playing: bool,
+    pins: Vec<[f32; 2]>,
     layers: Vec<(f32, usize, Vec<[f32; 2]>)>,
 }
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -31,6 +32,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             assert_eq!(tick.events, r.events, "{name} events {n}");
             assert_eq!(player.playing(), r.playing);
             assert!((player.position() - r.frame).abs() < 1e-6);
+            let pins = player.anchors();
+            assert_eq!(pins.len(), r.pins.len());
+            for (a, b) in pins.iter().zip(&r.pins) {
+                let d = (a[0] - b[0]).hypot(a[1] - b[1]);
+                assert!(d < 0.01, "{name} step {n} pin delta {d}");
+                worst = worst.max(d);
+            }
             let draws = player.sample(None);
             assert_eq!(draws.len(), r.layers.len());
             for (draw, (opacity, variant, xy)) in draws.iter().zip(&r.layers) {
@@ -48,6 +56,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
         }
+        player.seek(10.);
+        player.speed = -2.;
+        player.resume();
+        player.tick(1. / 24.)?;
+        assert_eq!(player.position(), 8.);
         println!(
             "PASS {name}: {} samples, max error {worst} px",
             records.len()
