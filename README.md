@@ -4,13 +4,13 @@ MIT。运行 `cargo test --locked`，使用 `cargo build --release --locked` 构
 
 ## Rust
 
-在便携包根目录下执行，源码环境可用 `cargo run --release --locked --` 替代程序名。
+在本仓库中运行下列命令，将示例文件路径替换为自己的工程或烘焙文件。
 
 ```powershell
-.\anchor-runtime.exe samples/lamp.anchor.json --list
-.\anchor-runtime.exe samples/lamp.anchor.json frame.png 24
-.\anchor-runtime.exe samples/lamp.motion.json loop.gif
-.\anchor-runtime.exe samples/lamp.anchor.json crop.png 12.5 --size 640x480 --center 15,0 --height 460
+cargo run --release --locked -- samples/lamp.anchor.json --list
+cargo run --release --locked -- samples/lamp.anchor.json frame.png 24
+cargo run --release --locked -- samples/lamp.motion.json loop.gif
+cargo run --release --locked -- samples/lamp.anchor.json crop.png 12.5 --size 640x480 --center 15,0 --height 460
 ```
 
 第三个位置参数是帧号，第四个是套装名。--clip 指定工程片段，默认使用保存时的活动片段。未知套装在未定义它的层上沿用当前贴图。CLI 默认取景中心为原点、高度 512 个单位，PNG 默认输出 1024 方图，GIF 默认 512 方图。CLI 不自动套用编辑器的导出范围或音频设置。GIF 按累计时长分配百分之一秒的帧间隔，超过 100 fps 会拒绝。
