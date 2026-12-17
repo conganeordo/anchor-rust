@@ -38,9 +38,9 @@ animation!(Player);
 
 /// Independent playhead. Share an immutable animation between many instances.
 pub struct Playback<'a> {
-    animation: &'a dyn Animation,
-    frame: f64,
-    playing: bool,
+    pub(crate) animation: &'a dyn Animation,
+    pub(crate) frame: f64,
+    pub(crate) playing: bool,
     pub looping: bool,
     pub speed: f64,
 }
@@ -76,7 +76,8 @@ impl<'a> Playback<'a> {
             frame.clamp(0., n)
         };
     }
-    pub fn play(&mut self, restart: bool) {
+    /// Returns entry markers immediately. Resuming never replays them.
+    pub fn play(&mut self, restart: bool) -> Tick<'a> {
         if restart {
             self.frame = if self.speed < 0. {
                 self.animation.frames().saturating_sub(1) as f64
@@ -85,6 +86,17 @@ impl<'a> Playback<'a> {
             }
         }
         self.playing = true;
+        let mut tick = Tick::default();
+        if restart && self.speed >= 0. {
+            tick.events.extend(
+                self.animation
+                    .events()
+                    .iter()
+                    .filter(|e| e.t == 0)
+                    .map(|e| e.name.as_str()),
+            );
+        }
+        tick
     }
     pub fn pause(&mut self) {
         self.playing = false;

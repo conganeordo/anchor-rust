@@ -1,5 +1,7 @@
 //! Evaluation of editable version 2 Anchor documents. No Godot process or
 //! pre-baked animation is needed. All sample state is local to the call.
+mod mixer;
+pub use mixer::Mixer;
 mod math;
 mod mesh;
 mod solver;
@@ -331,12 +333,17 @@ impl Project {
     }
     pub(super) fn sample_once(&self, time: f32, skin: Option<&str>) -> Vec<Draw<'_>> {
         let t = time.max(0.).min(self.len() as f32);
+        let pose = self.pose_at(t);
+        self.draw_pose(t, skin, &pose)
+    }
+
+    fn pose_at(&self, t: f32) -> mixer::Pose {
         let state = self.state(t);
-        self.doc
+        let properties = self
+            .doc
             .layers
             .iter()
             .enumerate()
-            .filter(|(_, l)| l.visible)
             .map(|(i, l)| {
                 let mut variant = state.variants[i];
                 let mut opacity = l.base_opacity.unwrap_or(l.opacity);
@@ -348,6 +355,33 @@ impl Project {
                     turn = scalar(&keys.turn, t, turn);
                     magnify = scalar(&keys.magnify, t, magnify);
                 }
+                mixer::Properties {
+                    variant,
+                    opacity,
+                    turn,
+                    magnify,
+                }
+            })
+            .collect();
+        mixer::Pose {
+            positions: state.positions,
+            properties,
+        }
+    }
+
+    fn draw_pose(&self, t: f32, skin: Option<&str>, state: &mixer::Pose) -> Vec<Draw<'_>> {
+        self.doc
+            .layers
+            .iter()
+            .enumerate()
+            .filter(|(_, l)| l.visible)
+            .map(|(i, l)| {
+                let mixer::Properties {
+                    mut variant,
+                    opacity,
+                    turn,
+                    magnify,
+                } = state.properties[i];
                 if let Some(&index) = skin.and_then(|s| l.skins.get(s)) {
                     variant = index
                 }

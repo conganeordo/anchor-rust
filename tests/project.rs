@@ -98,7 +98,7 @@ fn transport_crosses_wraps_and_stops_exactly_once() {
     let r = open(&doc).unwrap();
     let mut a = Playback::new(&r);
     let mut b = Playback::new(&r);
-    a.play(true);
+    assert_eq!(a.play(true).events, ["start"]);
     assert_eq!(
         a.tick(1.0).unwrap().events,
         ["step", "finish", "start", "step", "finish", "start"]
@@ -110,7 +110,7 @@ fn transport_crosses_wraps_and_stops_exactly_once() {
     assert_eq!(b.position(), 0.);
     a.pause();
     assert_eq!(a.tick(1.).unwrap(), Tick::default());
-    a.play(false);
+    assert!(a.play(false).events.is_empty());
     assert!(a.tick(f64::INFINITY).is_err());
     assert!(a.tick(1e12).is_err());
     assert_eq!(a.position(), 9.);
@@ -149,4 +149,42 @@ fn directional_pins() {
     assert_eq!(open(&doc).unwrap().anchors(8.)[0], [13., 0.]);
     doc["points"][0]["parent"] = json!(2);
     assert!(open(&doc).is_err());
+}
+
+#[test]
+fn mixer_blends_layers_and_interrupts_without_reset() {
+    let mut doc = fixture();
+    let layer = &mut doc["layers"][0];
+    layer["ids"] = json!([0]);
+    layer["local"] = json!([{"x":5,"y":10}]);
+    layer["soft"] = json!(false);
+    layer["tracks"] = json!({
+        "walk":{"turn":[{"t":0,"value":350,"curve":"linear"}]},
+        "rest":{"turn":[{"t":0,"value":10,"curve":"linear"}],
+                "opacity":[{"t":0,"value":0,"curve":"linear"}],
+                "variant":[{"t":0,"value":1,"curve":"step"}],
+                "magnify":[{"t":0,"value":2,"curve":"linear"}]}
+    });
+    let mut m = anchor_runtime::Mixer::new(open(&doc).unwrap());
+    m.play_clip("walk", 0.).unwrap();
+    m.play_clip("rest", 1.).unwrap();
+    m.tick(0.25).unwrap();
+    assert_eq!(m.sample(None)[0].texture.get_pixel(0, 0)[0], 255);
+    m.pause();
+    m.tick(1.).unwrap();
+    assert_eq!(m.sample(None)[0].opacity, 0.75);
+    m.resume();
+    m.tick(0.25).unwrap();
+    let mid = m.sample(None);
+    assert_eq!(mid[0].opacity, 0.5);
+    assert_eq!(mid[0].texture.get_pixel(0, 0)[1], 255);
+    let v = mid[0].vertices[0];
+    assert!((v[0] + 7.5).abs() < 0.001 && (v[1] + 15.).abs() < 0.001);
+    assert!(m.play_clip("bad", 1.).is_err());
+    m.play_clip("walk", 0.3).unwrap();
+    assert_eq!(v, m.sample(None)[0].vertices[0]);
+    m.looping = false;
+    m.play_clip("rest", 10.).unwrap();
+    assert!(m.tick(0.5).unwrap().finished);
+    assert_eq!(m.sample(None)[0].opacity, 0.);
 }
