@@ -28,6 +28,12 @@ struct Document {
 struct Pin {
     p: V,
     fixed: bool,
+    #[serde(default)]
+    locked: bool,
+    #[serde(default)]
+    block: bool,
+    parent: Option<usize>,
+    follow: Option<bool>,
     rail: Option<V>,
     axis: Option<f32>,
     hinge: Option<(usize, usize, f32, f32)>,
@@ -38,6 +44,12 @@ struct Pin {
     #[serde(default)]
     tracks: HashMap<String, PinTracks>,
 }
+impl Pin {
+    fn anchored(&self) -> bool {
+        self.fixed || self.locked || self.block
+    }
+}
+
 #[derive(Deserialize)]
 struct Clip {
     title: String,
@@ -165,6 +177,20 @@ impl Project {
                 return Err(format!("invalid anchor {i}"));
             }
         }
+        let mut marks = vec![None; n];
+        for i in 0..n {
+            let mut current = Some(i);
+            while let Some(k) = current {
+                if k >= n || marks[k] == Some(i) {
+                    return Err(format!("invalid anchor parent at {i}"));
+                }
+                if marks[k].is_some() {
+                    break;
+                }
+                marks[k] = Some(i);
+                current = doc.points[k].parent;
+            }
+        }
         let mut edges = Vec::new();
         for l in &mut doc.layers {
             if l.ids.len() != l.local.len()
@@ -247,13 +273,21 @@ impl Project {
             }
         };
         let p = &mut state.positions;
+        for (v, pin) in p.iter_mut().zip(&self.doc.points) {
+            if pin.locked {
+                *v = pin.p;
+            }
+        }
         if let (Some(a), Some(b)) = (left, keys.get(index)) {
             if t > a.frame as f32 {
                 let u = a
                     .pose
                     .curve
                     .factor((t - a.frame as f32) / (b.frame - a.frame) as f32);
-                for (x, y) in p.iter_mut().zip(&b.pose.p) {
+                for ((x, y), pin) in p.iter_mut().zip(&b.pose.p).zip(&self.doc.points) {
+                    if pin.locked {
+                        continue;
+                    }
                     *x = x.lerp(*y, u);
                 }
                 self.project(p, 48, &[]);
@@ -264,6 +298,7 @@ impl Project {
             .points
             .iter()
             .enumerate()
+            .filter(|(_, pin)| !pin.locked)
             .filter_map(|(i, p)| sample(&p.tracks.get(&clip.title)?.p, t, V::lerp).map(|v| (i, v)))
             .collect();
         if let [(id, target)] = targets.as_slice() {
@@ -272,9 +307,7 @@ impl Project {
             }
         }
         if !targets.is_empty() {
-            for &(i, target) in &targets {
-                p[i] = target;
-            }
+            self.place(p, &targets);
             if self.doc.mode != 2 {
                 self.project(p, 64, &targets);
             }

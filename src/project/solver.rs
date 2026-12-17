@@ -31,15 +31,37 @@ impl Project {
         }
         neighbors
     }
+    pub(super) fn place(&self, p: &mut [V], targets: &[(usize, V)]) {
+        let mut children = vec![Vec::new(); p.len()];
+        let mut explicit = vec![false; p.len()];
+        for &(i, _) in targets {
+            explicit[i] = true;
+        }
+        for (i, pin) in self.doc.points.iter().enumerate() {
+            if let Some(parent) = pin.parent {
+                if !explicit[i] && !pin.fixed && !pin.locked && pin.follow.unwrap_or(true) {
+                    children[parent].push(i);
+                }
+            }
+        }
+        let mut pending = targets.to_vec();
+        while let Some((i, target)) = pending.pop() {
+            let delta = target - p[i];
+            p[i] = target;
+            for &k in &children[i] {
+                pending.push((k, p[k] + delta));
+            }
+        }
+    }
     fn stationary(&self, positions: &[V], i: usize) -> bool {
-        if self.doc.points[i].fixed {
+        if self.doc.points[i].anchored() {
             return true;
         }
         for layer in &self.doc.layers {
             if layer.soft || !layer.ids.contains(&i) {
                 continue;
             }
-            let mut fixed = layer.ids.iter().filter(|&&k| self.doc.points[k].fixed);
+            let mut fixed = layer.ids.iter().filter(|&&k| self.doc.points[k].anchored());
             if let Some(&base) = fixed.next() {
                 if fixed.any(|&k| (positions[k] - positions[base]).sq() > EPS) {
                     return true;
@@ -53,6 +75,9 @@ impl Project {
         let mut queue = vec![i];
         seen[i] = true;
         while let Some(k) = queue.pop() {
+            if self.doc.points[k].locked || self.doc.points[k].block {
+                return true;
+            }
             if self.doc.points[k].rail.is_some() {
                 return false;
             }
@@ -77,14 +102,14 @@ impl Project {
     pub(super) fn limb(&self, p: &mut [V], id: usize, target: V) -> bool {
         let points = &self.doc.points;
         let end = &points[id];
-        if end.fixed || end.rail.is_some() || end.hinge.is_some() {
+        if end.anchored() || end.rail.is_some() || end.hinge.is_some() {
             return false;
         }
         let [(j, b)] = self.neighbors(id)[..] else {
             return false;
         };
         let joint = &points[j];
-        if joint.fixed || joint.rail.is_some() {
+        if joint.anchored() || joint.rail.is_some() {
             return false;
         }
         let mut links = self.neighbors(j);
@@ -152,11 +177,18 @@ impl Project {
             } else {
                 dir.perp()
             };
-            p[j] = p[k] + arm * a as f32;
-            p[id] = p[k];
+            self.place(p, &[(j, p[k] + arm * a as f32), (id, p[k])]);
         } else {
-            p[j] = p[k] + dir.rotate(-across.atan2(along) as f32) * a as f32 * ratio as f32;
-            p[id] = p[k] + dir * reach as f32 * ratio as f32;
+            self.place(
+                p,
+                &[
+                    (
+                        j,
+                        p[k] + dir.rotate(-across.atan2(along) as f32) * a as f32 * ratio as f32,
+                    ),
+                    (id, p[k] + dir * reach as f32 * ratio as f32),
+                ],
+            );
         }
         true
     }
@@ -167,7 +199,7 @@ impl Project {
             .doc
             .points
             .iter()
-            .map(|a| if a.fixed { 0. } else { 1. / a.mass })
+            .map(|a| if a.anchored() { 0. } else { 1. / a.mass })
             .collect();
         for &(i, _) in held {
             mobility[i] = 0.;
@@ -207,8 +239,12 @@ impl Project {
                             error = error.max(diff.abs() * right.length());
                             let (wa, wb) = (mobility[a], mobility[b]);
                             if wa + wb > 0. {
-                                p[a] = p[i] - left.rotate(-diff * wa / (wa + wb));
-                                p[b] = p[i] + right.rotate(diff * wb / (wa + wb));
+                                if wa > 0. {
+                                    p[a] = p[i] - left.rotate(-diff * wa / (wa + wb));
+                                }
+                                if wb > 0. {
+                                    p[b] = p[i] + right.rotate(diff * wb / (wa + wb));
+                                }
                             } else if mobility[i] > 0. {
                                 let chord = p[b] - p[a];
                                 if chord.length() > 0.001 {
@@ -222,7 +258,7 @@ impl Project {
                     }
                 }
                 if let (Some(origin), Some(angle)) = (pin.rail, pin.axis) {
-                    if !pin.fixed {
+                    if !pin.anchored() {
                         let axis = v(1., 0.).rotate(angle.to_radians());
                         let shift = p[i] - origin;
                         let delta = axis * axis.dot(shift) - shift;

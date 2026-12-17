@@ -130,3 +130,23 @@ fn transport_crosses_wraps_and_stops_exactly_once() {
     b.stop();
     assert_eq!(b.sample(None)[0].opacity, 0.);
 }
+#[test]
+fn directional_pins() {
+    let mut doc = fixture();
+    doc["points"][0]["fixed"] = json!(false);
+    doc["points"][0]["block"] = json!(true);
+    doc["points"][1]["parent"] = json!(0);
+    doc["points"][2]["parent"] = json!(1);
+    doc["mode"] = json!(1);
+    doc["points"][2]["tracks"]["walk"]["p"][1]["value"]["x"] = json!(30);
+    assert_eq!(open(&doc).unwrap().anchors(8.)[0], [0., 0.]);
+    let track = doc["points"][2]["tracks"].take();
+    doc["points"][2].as_object_mut().unwrap().remove("tracks");
+    doc["points"][0]["tracks"] = track;
+    assert_eq!(open(&doc).unwrap().anchors(8.)[2], [30., 20.]);
+    doc["points"][0]["locked"] = json!(true);
+    doc["points"][0]["p"]["x"] = json!(13);
+    assert_eq!(open(&doc).unwrap().anchors(8.)[0], [13., 0.]);
+    doc["points"][0]["parent"] = json!(2);
+    assert!(open(&doc).is_err());
+}
