@@ -228,3 +228,17 @@ fn control_and_draw_order() {
     f["clips"][0]["order"][0]["value"] = json!([1, 1]);
     assert!(open(&f).is_err());
 }
+
+#[test]
+fn synchronized_switch_keeps_cycle_and_is_silent() {
+    let mut f = fixture();
+    f["clips"][1]["events"] = json!([{"t":0,"name":"entry"}]);
+    let mut m = anchor_runtime::Mixer::new(open(&f).unwrap());
+    m.seek(9.);
+    assert!(m.play_synced("rest", 0.12).unwrap().events.is_empty());
+    assert_eq!(m.position(), 3.);
+    assert_eq!(m.normalized_phase(), 0.75);
+    assert!(m.play_synced("missing", 0.).is_err());
+    assert_eq!(m.position(), 3.);
+    assert_eq!(m.play_clip("rest", 0.).unwrap().events, ["entry"]);
+}

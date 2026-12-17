@@ -64,7 +64,21 @@ impl Mixer {
             self.frame = clock.position();
         }
     }
+    pub fn seek_phase(&mut self, phase: f64) {
+        self.seek(phase * self.project.len() as f64);
+    }
+    pub fn normalized_phase(&self) -> f64 {
+        self.frame / self.project.len() as f64
+    }
+    /// Switch cycles without replaying frame-zero markers.
+    pub fn play_synced(&mut self, name: &str, seconds: f64) -> Result<Tick<'_>, String> {
+        self.switch(name, seconds, true)
+    }
     pub fn play_clip(&mut self, name: &str, seconds: f64) -> Result<Tick<'_>, String> {
+        self.switch(name, seconds, false)
+    }
+    fn switch(&mut self, name: &str, seconds: f64, sync: bool) -> Result<Tick<'_>, String> {
+        let phase = self.normalized_phase();
         if !seconds.is_finite() {
             return Err("invalid fade duration".into());
         }
@@ -75,7 +89,11 @@ impl Mixer {
         self.duration = seconds.max(0.);
         let mut clock = Playback::new(&self.project);
         clock.speed = self.speed;
-        let entry = clock.play(true);
+        clock.looping = self.looping;
+        if sync {
+            clock.seek(phase * self.project.len() as f64);
+        }
+        let entry = clock.play(!sync);
         self.frame = clock.position();
         self.playing = true;
         Ok(entry)

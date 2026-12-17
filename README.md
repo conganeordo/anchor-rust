@@ -74,3 +74,7 @@ mixer.set_texture("左鞋", None)?;
 ```
 
 `Project::marker(time, name)` 按上游到当前点的方向返回变换。烘焙包可用 `Player::marker(frame, name)` 读取可选逐帧值。绘制指令已按当前帧的顺序排列。烘焙动作无法重新解算锚点。
+
+## 周期相位
+
+`normalized_phase()` 返回当前帧除以片段长度。`seek_phase(phase)` 按归一化位置静默跳转，循环时取模，单次播放时限制在 0 到 1。`play_synced(name, seconds)` 在目标片段的对应相位开始混合，不重新触发第 0 帧事件。普通起播沿用 `play_clip`。支撑期不同的步态可由游戏再调用 `seek_phase` 对齐脚步。
