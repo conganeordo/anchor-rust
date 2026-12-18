@@ -129,6 +129,78 @@ pub(super) fn compile(layers: &[Layer]) -> Result<Vec<Join>, String> {
     Ok(joins)
 }
 
+// A later seam can fold a mesh even when its individual layer passed
+// flip protection. Keep both spans pinned, project the free vertices only.
+pub(super) struct Guard {
+    ids: [usize; 3],
+    free: [bool; 3],
+    min_area: f32,
+}
+pub(super) fn guards(layers: &[Layer], joins: &[Join]) -> Vec<Guard> {
+    if joins.is_empty() {
+        return vec![];
+    }
+    let mut fixed = vec![false; layers.iter().map(|l| l.uv.len()).sum()];
+    for j in joins {
+        for s in [&j.a, &j.b] {
+            for i in s.ends {
+                fixed[i] = true;
+            }
+            for &(i, _, weight) in &s.support {
+                if weight == 1. {
+                    fixed[i] = true;
+                }
+            }
+        }
+    }
+    let mut constraints = vec![];
+    let mut base = 0;
+    for l in layers {
+        if fixed[base..base + l.uv.len()].contains(&true) {
+            for &tri in l.indices.as_chunks::<3>().0 {
+                let [a, b, c] = tri.map(|i| l.rest_vertex(i));
+                let ids = tri.map(|i| base + i);
+                let free = ids.map(|i| !fixed[i]);
+                let min_area = (b - a).cross(c - a) * 0.10;
+                if min_area.abs() > 1e-7 && free.contains(&true) {
+                    constraints.push(Guard {
+                        ids,
+                        free,
+                        min_area,
+                    });
+                }
+            }
+        }
+        base += l.uv.len();
+    }
+    constraints
+}
+
+impl Guard {
+    fn project(&self, points: &mut [Point]) -> bool {
+        let [a, b, c] = self.ids.map(|i| super::math::v(points[i][0], points[i][1]));
+        let area = (b - a).cross(c - a);
+        if area / self.min_area >= 0.98 {
+            return false;
+        }
+        let mut gradients = [(b - c).perp(), (c - a).perp(), (a - b).perp()];
+        for (g, movable) in gradients.iter_mut().zip(self.free) {
+            if !movable {
+                *g = V::default();
+            }
+        }
+        let norm = gradients.iter().map(|g| g.sq()).sum::<f32>();
+        if norm < 1e-8 {
+            return false;
+        }
+        let step = (self.min_area - area) / norm;
+        for ((id, x), g) in self.ids.into_iter().zip([a, b, c]).zip(gradients) {
+            points[id] = (x + g * step).into();
+        }
+        true
+    }
+}
+
 impl Project {
     pub(super) fn stitch(&self, p: &mut [Point]) {
         if self.joins.is_empty() {
@@ -166,6 +238,22 @@ impl Project {
                     .chain(j.b.ends.into_iter().zip(b))
             {
                 p[i] = v.into();
+            }
+            for (side, ends) in [(&j.a, a), (&j.b, b)] {
+                for &(i, u, weight) in &side.support {
+                    if weight == 1. {
+                        p[i] = ends[0].lerp(ends[1], u).into();
+                    }
+                }
+            }
+        }
+        for _ in 0..32 {
+            let mut changed = false;
+            for g in &self.guards {
+                changed |= g.project(p);
+            }
+            if !changed {
+                break;
             }
         }
     }

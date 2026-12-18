@@ -39,6 +39,10 @@ impl EngineRig {
         }
         Ok(output)
     }
+    pub fn support_frame(&self, name: &str, time: f32, positions: &[Point]) -> Option<f32> {
+        let points = positions.iter().copied().map(vec2).collect::<Vec<_>>();
+        self.0.project_ref().support_frame(name, time, &points)
+    }
     pub fn warp(
         &self,
         layer: usize,

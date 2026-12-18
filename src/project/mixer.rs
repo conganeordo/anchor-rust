@@ -39,6 +39,7 @@ pub struct Mixer {
     textures: std::collections::HashMap<String, image::RgbaImage>,
     project: Project,
     source: Option<Pose>,
+    entry_frame: f32,
     duration: f64,
     elapsed: f64,
     frame: f64,
@@ -54,6 +55,7 @@ impl Mixer {
         Self {
             project,
             source: None,
+            entry_frame: 0.,
             targets: Default::default(),
             textures: Default::default(),
             duration: 0.,
@@ -78,6 +80,9 @@ impl Mixer {
     ) -> Result<Pose, String> {
         if start {
             self.source = Some(self.animated());
+        }
+        if start || fade == 0. {
+            self.entry_frame = t as f32;
         }
         if fade >= 1. {
             self.source = None;
@@ -121,7 +126,23 @@ impl Mixer {
     pub fn play_clip(&mut self, name: &str, seconds: f64) -> Result<Tick<'_>, String> {
         self.switch(name, seconds, false)
     }
+    /// Use the closest common contact when possible, otherwise preserve phase.
+    pub fn play_contact_synced(&mut self, name: &str, seconds: f64) -> Result<Tick<'_>, String> {
+        let entry = self
+            .project
+            .support_frame(name, self.frame as f32, &self.pose().positions);
+        self.switch_at(name, seconds, true, entry)
+    }
     fn switch(&mut self, name: &str, seconds: f64, sync: bool) -> Result<Tick<'_>, String> {
+        self.switch_at(name, seconds, sync, None)
+    }
+    fn switch_at(
+        &mut self,
+        name: &str,
+        seconds: f64,
+        sync: bool,
+        entry: Option<f32>,
+    ) -> Result<Tick<'_>, String> {
         let phase = self.normalized_phase();
         if !seconds.is_finite() {
             return Err("invalid fade duration".into());
@@ -135,10 +156,15 @@ impl Mixer {
         clock.speed = self.speed;
         clock.looping = self.looping;
         if sync {
-            clock.seek(phase * self.project.len() as f64);
+            clock.seek(
+                entry
+                    .map(f64::from)
+                    .unwrap_or(phase * self.project.len() as f64),
+            );
         }
         let entry = clock.play(!sync);
         self.frame = clock.position();
+        self.entry_frame = self.frame as f32;
         self.playing = true;
         Ok(entry)
     }
@@ -180,7 +206,13 @@ impl Mixer {
                 b.magnify = a.magnify + (b.magnify - a.magnify) * u;
             }
             if u > 0. {
-                self.solver().project(&mut result.positions, 48, &[]);
+                let held = self.project.preserve_support(
+                    &mut result.positions,
+                    self.entry_frame,
+                    self.frame as f32,
+                    u,
+                );
+                self.solver().project(&mut result.positions, 48, &held);
             }
         }
         result

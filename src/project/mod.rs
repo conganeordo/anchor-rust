@@ -1,6 +1,7 @@
 //! Evaluation of editable version 2 Anchor documents. No Godot process or
 //! pre-baked animation is needed. All sample state is local to the call.
 mod attachment;
+mod contact;
 mod engine;
 mod mixer;
 pub use engine::EngineRig;
@@ -56,6 +57,8 @@ struct Pin {
 }
 #[derive(Deserialize)]
 struct Clip {
+    #[serde(default)]
+    contacts: Vec<contact::Contact>,
     #[serde(default)]
     order: Vec<crate::OrderKey>,
     title: String,
@@ -141,6 +144,7 @@ pub struct Project {
     edges: Vec<solver::Edge>,
     attachments: Vec<usize>,
     joins: Vec<seam::Join>,
+    guards: Vec<seam::Guard>,
 }
 impl Project {
     /// Load and validate all clips and texture references before sampling.
@@ -169,6 +173,7 @@ impl Project {
                 && p.curve.valid()
         };
         for clip in &mut doc.clips {
+            clip.validate_contacts(n)?;
             crate::check_order(&clip.order, doc.layers.len(), clip.length)?;
             clip.frames.sort_by_key(|k| k.frame);
             if clip.title.is_empty()
@@ -250,6 +255,7 @@ impl Project {
         let attachments = attachment::order(&doc.points)?;
         let joins = seam::compile(&doc.layers)?;
         Ok(Self {
+            guards: seam::guards(&doc.layers, &joins),
             joins,
             doc,
             active,
@@ -354,6 +360,7 @@ impl Project {
             })
             .collect();
         solver.apply_targets(p, &relative);
+        self.plant(clip, t, p);
         self.attach(clip, t, p);
         state
     }

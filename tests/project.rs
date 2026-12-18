@@ -332,3 +332,50 @@ fn stitched_materials_cover_gaps_in_rust_and_host() {
     doc["layers"][0]["material"]["area"] = json!([0, 1]);
     assert!(open(&doc).is_err());
 }
+
+#[test]
+fn support_intervals_hold_position_angle_and_release() {
+    let mut d = fixture();
+    d["mode"] = json!(2);
+    let c = json!({"pins":[1,2],"targets":[{"x":0,"y":10},{"x":0,"y":20}],
+        "start":0,"end":8,"ease_in":2,"ease_out":2,"weight":1,"tolerance":0.1,
+        "displacement":{"x":8,"y":0}});
+    let free = open(&d).unwrap();
+    d["clips"][0]["contacts"] = json!([c]);
+    let p = open(&d).unwrap();
+    assert_eq!(p.anchors(4.)[1], [-4., 10.]);
+    assert_eq!(p.anchors(4.)[2], [-4., 20.]);
+    // The unconstrained pose already includes IK from the animated tip.
+    for t in [1., 7.] {
+        let natural = free.anchors(t)[1];
+        let got = p.anchors(t)[1];
+        assert!((got[0] - (natural[0] - t) * 0.5).abs() < 0.0001);
+        assert!((got[1] - (natural[1] + 10.) * 0.5).abs() < 0.0001);
+    }
+    assert_eq!(p.anchors(8.), free.anchors(8.));
+    assert_eq!(p.anchors(9.), free.anchors(9.));
+    d["clips"][0]["contacts"] = json!([c, c]);
+    assert!(open(&d).is_err());
+    d["clips"][0]["contacts"] = json!([c]);
+    d["clips"][0]["contacts"][0]["pins"] = json!([1, 99]);
+    assert!(open(&d).is_err());
+}
+
+#[test]
+fn common_support_cancels_world_motion_during_a_fade() {
+    let mut doc = fixture();
+    doc["mode"] = json!(2);
+    let c = json!({"pins":[1],"targets":[{"x":0,"y":10}],"start":0,"end":4,
+        "ease_in":0,"ease_out":0,"weight":1,"tolerance":0.01,"displacement":{"x":4,"y":0}});
+    doc["clips"][0]["contacts"] = json!([c]);
+    doc["clips"][1]["contacts"] = json!([c]);
+    doc["clips"][1]["contacts"][0]["displacement"]["x"] = json!(8);
+    let mut mixer = anchor_runtime::Mixer::new(open(&doc).unwrap());
+    mixer.seek(2.);
+    mixer.play_contact_synced("rest", 0.25).unwrap();
+    assert!((mixer.position() - 1.).abs() < 1e-6);
+    for step in 1..=4 {
+        mixer.tick(1. / 48.).unwrap();
+        assert!((mixer.anchors()[1][0] + 2. + 0.5 * step as f32).abs() < 1e-5);
+    }
+}
