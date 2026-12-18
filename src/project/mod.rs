@@ -5,8 +5,10 @@ mod engine;
 mod mixer;
 pub use engine::EngineRig;
 pub use mixer::{Mixer, Overlay};
+mod material;
 mod math;
 mod mesh;
+mod seam;
 mod solver;
 mod tracks;
 use super::{decode_png, render_draws, Draw, Event, Point};
@@ -109,6 +111,11 @@ struct Layer {
     protect: bool,
     coords: Option<Vec<V>>,
     weights: Option<Vec<f32>>,
+    material: Option<material::Material>,
+    #[serde(default)]
+    seams: Vec<seam::Seam>,
+    #[serde(skip)]
+    constraints: material::Constraints,
     tris: Option<Vec<usize>>,
     #[serde(skip)]
     uv: Vec<Point>,
@@ -133,6 +140,7 @@ pub struct Project {
     active: usize,
     edges: Vec<solver::Edge>,
     attachments: Vec<usize>,
+    joins: Vec<seam::Join>,
 }
 impl Project {
     /// Load and validate all clips and texture references before sampling.
@@ -240,7 +248,9 @@ impl Project {
             }
         }
         let attachments = attachment::order(&doc.points)?;
+        let joins = seam::compile(&doc.layers)?;
         Ok(Self {
+            joins,
             doc,
             active,
             edges,
@@ -422,6 +432,27 @@ impl Project {
     }
 
     fn draw_pose(&self, t: f32, skin: Option<&str>, state: &mixer::Pose) -> Vec<Draw<'_>> {
+        let mut meshes = Vec::new();
+        if !self.joins.is_empty() {
+            let mut flat = vec![];
+            for (i, l) in self.doc.layers.iter().enumerate() {
+                let prop = state.properties[i];
+                let start = flat.len();
+                flat.extend(l.geometry(self, &state.positions, t, prop.turn, prop.magnify));
+                meshes.push(start..flat.len());
+            }
+            self.stitch(&mut flat);
+            return self.draw_layers(t, skin, state, Some((&flat, &meshes)));
+        }
+        self.draw_layers(t, skin, state, None)
+    }
+    fn draw_layers(
+        &self,
+        t: f32,
+        skin: Option<&str>,
+        state: &mixer::Pose,
+        stitched: Option<(&[Point], &[std::ops::Range<usize>])>,
+    ) -> Vec<Draw<'_>> {
         crate::order(&self.clip().order, self.doc.layers.len(), t as usize)
             .map(|i| (i, &self.doc.layers[i]))
             .filter(|(_, l)| l.visible)
@@ -435,7 +466,10 @@ impl Project {
                 if let Some(&index) = skin.and_then(|s| l.skins.get(s)) {
                     variant = index
                 }
-                let vertices = l.geometry(self, &state.positions, t, turn, magnify);
+                let vertices = match stitched {
+                    Some((flat, ranges)) => flat[ranges[i].clone()].to_vec(),
+                    None => l.geometry(self, &state.positions, t, turn, magnify),
+                };
                 Draw {
                     name: &l.title,
                     vertices,

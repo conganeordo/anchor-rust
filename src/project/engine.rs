@@ -61,6 +61,15 @@ impl EngineRig {
                 .into(),
         )
     }
+    /// Flattened vertices in layer order, including hidden layers.
+    pub fn stitch(&self, mut points: Vec<Point>) -> Result<Vec<Point>, String> {
+        let project = self.0.project_ref();
+        if points.len() != project.doc.layers.iter().map(|l| l.uv.len()).sum::<usize>() {
+            return Err("invalid stitch buffer".into());
+        }
+        project.stitch(&mut points);
+        Ok(points)
+    }
     pub fn mesh(
         &self,
         layer: usize,

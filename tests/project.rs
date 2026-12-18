@@ -291,3 +291,44 @@ fn attachment_inheritance_controls_and_cycles() {
     doc["points"][2]["attachment"]["scale"] = json!(2);
     assert!(open(&doc).is_err());
 }
+
+#[test]
+fn stitched_materials_cover_gaps_in_rust_and_host() {
+    let mut doc = fixture();
+    doc["mode"] = json!(2);
+    let mut l = doc["layers"][0].clone();
+    l["coords"] = json!([{"x":0,"y":0},{"x":1,"y":0},{"x":1,"y":1},{"x":0,"y":1}]);
+    l["tris"] = json!([0, 1, 2, 0, 2, 3]);
+    l["weights"] = json!([1, 1, 1, 1]);
+    let mut b = l.clone();
+    b["ids"] = json!([]);
+    b["local"] = json!([]);
+    b["origin"] = json!({"x":-5,"y":27});
+    l["material"] =
+        json!({"area":[0,0,1,1],"stiffness":[0,0,1,1],"bend":[0,0,1,1],"stretch":[0,0,1,1]});
+    l["seams"] = json!([{"other":1,"edge":[3,2],"paired":[0,1],"width":0.9,"limit":1.1,"radius":5,"overlap":0}]);
+    doc["layers"] = json!([l, b]);
+    for clip in doc["clips"].as_array_mut().unwrap() {
+        clip["rest"]["v"] = json!([0, 0]);
+    }
+    let project = open(&doc).unwrap();
+    let mut host = anchor_runtime::EngineRig::load(&serde_json::to_vec(&doc).unwrap()).unwrap();
+    for t in [0., 1.5, 5., 9.] {
+        let draws = project.sample(t, None);
+        assert_eq!(draws[0].vertices[2], draws[1].vertices[1]);
+        assert_eq!(draws[0].vertices[3], draws[1].vertices[0]);
+        let pose = host.sample("walk", t as f64, 1., false, false).unwrap();
+        let mut flat = vec![];
+        for i in 0..2 {
+            flat.extend(host.mesh(i, t, &pose[..3], [0., 1.], |_, _| {}).unwrap());
+        }
+        let actual = host.stitch(flat).unwrap();
+        assert_eq!(actual[..4], draws[0].vertices);
+        assert_eq!(actual[4..], draws[1].vertices);
+    }
+    doc["layers"][0]["seams"][0]["other"] = json!(0);
+    assert!(open(&doc).is_err());
+    doc["layers"][0]["seams"][0]["other"] = json!(1);
+    doc["layers"][0]["material"]["area"] = json!([0, 1]);
+    assert!(open(&doc).is_err());
+}

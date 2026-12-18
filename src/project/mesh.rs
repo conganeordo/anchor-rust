@@ -231,6 +231,7 @@ impl Layer {
             }
             _ => return Err("incomplete custom mesh".into()),
         }
+        self.prepare_material()?;
         if self.wind || !self.effects.is_empty() {
             self.distances = self
                 .uv
@@ -332,6 +333,7 @@ impl Layer {
             for (i, x) in verts.iter_mut().enumerate() {
                 *x = reference[i].lerp(*x, weights[i]);
             }
+            self.relax(&mut verts);
             if self.protect {
                 self.prevent_flips(&mut verts, &reference)
             }
