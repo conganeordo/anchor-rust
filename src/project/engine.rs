@@ -107,6 +107,7 @@ impl EngineRig {
             "project" => solver.project(&mut p, 48, &requested),
             _ => return Err("unknown solve mode".into()),
         }
+        project.attach(project.clip(), t, &mut p);
         Ok(p.into_iter().map(Into::into).collect())
     }
 }

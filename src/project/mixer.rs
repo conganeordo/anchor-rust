@@ -306,6 +306,8 @@ impl Mixer {
         }
         let targets: Vec<_> = requested.into_iter().collect();
         self.solver().apply_targets(&mut pose.positions, &targets);
+        self.project
+            .attach(self.project.clip(), self.frame as f32, &mut pose.positions);
         pose
     }
     fn pin(&self, name: &str) -> Result<usize, String> {

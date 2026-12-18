@@ -1,5 +1,6 @@
 //! Evaluation of editable version 2 Anchor documents. No Godot process or
 //! pre-baked animation is needed. All sample state is local to the call.
+mod attachment;
 mod engine;
 mod mixer;
 pub use engine::EngineRig;
@@ -39,6 +40,7 @@ struct Pin {
     #[serde(default)]
     block: bool,
     parent: Option<usize>,
+    attachment: Option<attachment::Attachment>,
     follow: Option<bool>,
     rail: Option<V>,
     axis: Option<f32>,
@@ -130,6 +132,7 @@ pub struct Project {
     doc: Document,
     active: usize,
     edges: Vec<solver::Edge>,
+    attachments: Vec<usize>,
 }
 impl Project {
     /// Load and validate all clips and texture references before sampling.
@@ -236,7 +239,13 @@ impl Project {
                 }
             }
         }
-        Ok(Self { doc, active, edges })
+        let attachments = attachment::order(&doc.points)?;
+        Ok(Self {
+            doc,
+            active,
+            edges,
+            attachments,
+        })
     }
     fn clip(&self) -> &Clip {
         &self.doc.clips[self.active]
@@ -335,6 +344,7 @@ impl Project {
             })
             .collect();
         solver.apply_targets(p, &relative);
+        self.attach(clip, t, p);
         state
     }
     /// Named project-space pose in the same orientation as a baked marker.

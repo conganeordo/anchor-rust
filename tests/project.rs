@@ -265,3 +265,29 @@ fn host_owned_textures_preserve_pose_mesh_and_slot_indices() {
     assert!(host.solve(0., &[], &[], "targets").is_err());
     assert!(host.sample("walk", f64::NAN, 1., false, false).is_err());
 }
+
+#[test]
+fn attachment_inheritance_controls_and_cycles() {
+    let mut doc = fixture();
+    doc["mode"] = json!(2);
+    doc["points"][2] = json!({"fixed":false,"parent":0,"p":{"x":5,"y":0},
+        "attachment":{"origin":{"x":0,"y":0},"axis":{"x":5,"y":0},"offset":{"x":5,"y":0},
+        "direction":1,"translation":1,"rotation":1,"scale":1,"angle":0,"min_angle":-360,"max_angle":360}});
+    let p = open(&doc).unwrap();
+    assert!(p.anchors(0.)[2][0].abs() < 0.001);
+    assert_eq!(p.anchors(0.)[2][1], 10.);
+    doc["points"][2]["tracks"] = json!({"walk":{"control":[
+        {"t":0,"value":{"follow":true,"locked":true,"block":false,"world":{"x":7,"y":9}},"curve":"step"},
+        {"t":2,"value":{"follow":false,"locked":false,"block":false,"world":{"x":7,"y":9}},"curve":"step"},
+        {"t":4,"value":{"follow":true,"locked":false,"block":true,"world":{"x":7,"y":9}},"curve":"step"}
+    ]}});
+    let p = open(&doc).unwrap();
+    assert_eq!(p.anchors(1.)[2], [7., 9.]);
+    assert_eq!(p.anchors(3.)[2], [0., 20.]);
+    assert_eq!(p.anchors(5.)[2][1], 10.);
+    doc["points"][1]["parent"] = json!(2);
+    assert!(open(&doc).is_err());
+    doc["points"][1].as_object_mut().unwrap().remove("parent");
+    doc["points"][2]["attachment"]["scale"] = json!(2);
+    assert!(open(&doc).is_err());
+}
