@@ -242,3 +242,26 @@ fn synchronized_switch_keeps_cycle_and_is_silent() {
     assert_eq!(m.position(), 3.);
     assert_eq!(m.play_clip("rest", 0.).unwrap().events, ["entry"]);
 }
+
+#[test]
+fn host_owned_textures_preserve_pose_mesh_and_slot_indices() {
+    let mut doc = fixture();
+    let portable = Project::load(&serde_json::to_vec(&doc).unwrap()).unwrap();
+    doc["layers"][0]["assets"] = json!(["", ""]);
+    let bytes = serde_json::to_vec(&doc).unwrap();
+    assert!(Project::load(&bytes).is_err());
+    let mut host = anchor_runtime::EngineRig::load(&bytes).unwrap();
+    for t in [0., 4., 8.] {
+        let pose = host.sample("walk", t, 1., false, false).unwrap();
+        let expected = portable.sample(t as f32, None);
+        assert_eq!(&pose[..3], portable.anchors(t as f32));
+        assert_eq!(pose[4][0], expected[0].opacity);
+        assert_eq!(pose[4][1], if t == 8. { 1. } else { 0. });
+        let verts = host
+            .mesh(0, t as f32, &pose[..3], pose[3], |_, _| unreachable!())
+            .unwrap();
+        assert_eq!(verts, expected[0].vertices);
+    }
+    assert!(host.solve(0., &[], &[], "targets").is_err());
+    assert!(host.sample("walk", f64::NAN, 1., false, false).is_err());
+}

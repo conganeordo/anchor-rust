@@ -119,53 +119,80 @@ impl<'a> Playback<'a> {
         }
         let n = self.animation.frames() as f64;
         let old = self.frame;
-        let mut end = old + seconds * self.animation.fps() as f64 * self.speed;
-        if !end.is_finite() || n <= 0. {
-            return Err("invalid time or clip length".into());
-        }
-        if !self.looping {
-            tick.finished = end <= 0. || end >= n;
-            end = end.clamp(0., n);
-        }
-        let forward = end > old;
-        let mut hits = Vec::new();
-        for event in self.animation.events() {
-            let t = event.t as f64;
-            if !self.looping {
-                if (old < t && t <= end) || (end <= t && t < old) {
-                    hits.push((t, event))
-                }
-                continue;
-            }
-            let first = if forward {
-                ((old - t) / n).floor() + 1.
-            } else {
-                ((old - t) / n).ceil() - 1.
-            };
-            let mut at = first * n + t;
-            while if forward { at <= end } else { at >= end } {
-                if hits.len() >= 65536 {
-                    return Err(
-                        "more than 65536 markers in one tick, seek or subdivide the step".into(),
-                    );
-                }
-                hits.push((at, event));
-                at += if forward { n } else { -n };
-            }
-        }
-        hits.sort_by(|a, b| {
-            let order = a.0.total_cmp(&b.0).then_with(|| b.1.t.cmp(&a.1.t));
-            if forward {
-                order
-            } else {
-                order.reverse()
-            }
-        });
-        tick.events = hits.into_iter().map(|(_, ev)| ev.name.as_str()).collect();
-        self.seek(end);
+        let end = old + seconds * self.animation.fps() as f64 * self.speed;
+        (self.frame, tick) = advance_clock(self.animation.events(), old, end, n, self.looping)?;
         if tick.finished {
             self.pause()
         }
         Ok(tick)
     }
+}
+
+/// Advance to an unwrapped frame and collect events atomically.
+pub fn advance_clock(
+    events: &[Event],
+    old: f64,
+    mut end: f64,
+    n: f64,
+    looping: bool,
+) -> Result<(f64, Tick<'_>), String> {
+    if !old.is_finite() || !end.is_finite() || !n.is_finite() || n <= 0. {
+        return Err("invalid time or clip length".into());
+    }
+    let finished = !looping && (end <= 0. || end >= n);
+    if !looping {
+        end = end.clamp(0., n);
+    }
+    let events = crossed_events(events, old, end, n, looping)?;
+    Ok((
+        if looping { end.rem_euclid(n) } else { end },
+        Tick { events, finished },
+    ))
+}
+
+pub fn crossed_events(
+    events: &[Event],
+    old: f64,
+    end: f64,
+    n: f64,
+    looping: bool,
+) -> Result<Vec<&str>, String> {
+    if n <= 0. || !old.is_finite() || !end.is_finite() || old == end {
+        return Ok(vec![]);
+    }
+    let forward = end > old;
+    let mut hits = Vec::new();
+    for event in events {
+        let t = event.t as f64;
+        if !looping {
+            if (old < t && t <= end) || (end <= t && t < old) {
+                hits.push((t, event))
+            }
+            continue;
+        }
+        let first = if forward {
+            ((old - t) / n).floor() + 1.
+        } else {
+            ((old - t) / n).ceil() - 1.
+        };
+        let mut at = first * n + t;
+        while if forward { at <= end } else { at >= end } {
+            if hits.len() >= 65536 {
+                return Err(
+                    "more than 65536 markers in one tick, seek or subdivide the step".into(),
+                );
+            }
+            hits.push((at, event));
+            at += if forward { n } else { -n };
+        }
+    }
+    hits.sort_by(|a, b| {
+        let order = a.0.total_cmp(&b.0).then_with(|| b.1.t.cmp(&a.1.t));
+        if forward {
+            order
+        } else {
+            order.reverse()
+        }
+    });
+    Ok(hits.into_iter().map(|(_, ev)| ev.name.as_str()).collect())
 }

@@ -3,10 +3,10 @@ mod project;
 mod transport;
 use base64::{engine::general_purpose::STANDARD, Engine};
 use image::{GenericImageView, Pixel, Rgba, RgbaImage};
-pub use project::{Mixer, Overlay, Project};
+pub use project::{EngineRig, Mixer, Overlay, Project};
 use serde::Deserialize;
 use std::collections::HashMap;
-pub use transport::{Animation, Playback, Tick};
+pub use transport::{advance_clock, crossed_events, Animation, Playback, Tick};
 pub type Point = [f32; 2];
 
 #[derive(Deserialize)]
@@ -82,6 +82,14 @@ pub struct Draw<'a> {
     pub indices: &'a [usize],
     pub texture: &'a RgbaImage,
     pub opacity: f32,
+}
+
+/// Linear interpolation of matching AVM1 streams, shared by engine hosts.
+pub fn interpolate(a: &[Point], b: &[Point], t: f32) -> Vec<Point> {
+    a.iter()
+        .zip(b)
+        .map(|(p, q)| [p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t])
+        .collect()
 }
 
 impl Player {
@@ -189,12 +197,7 @@ impl Player {
                     .unwrap_or(x.variant);
                 Draw {
                     name: &l.name,
-                    vertices: x
-                        .points
-                        .iter()
-                        .zip(&y.points)
-                        .map(|(p, q)| [p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t])
-                        .collect(),
+                    vertices: interpolate(&x.points, &y.points, t),
                     uv: &l.uv,
                     indices: &l.triangles,
                     texture: &l.pixels[variant],

@@ -66,6 +66,28 @@ impl Mixer {
             looping: true,
         }
     }
+    pub(super) fn project_ref(&self) -> &Project {
+        &self.project
+    }
+    pub(super) fn evaluate(
+        &mut self,
+        clip: &str,
+        t: f64,
+        fade: f64,
+        start: bool,
+    ) -> Result<Pose, String> {
+        if start {
+            self.source = Some(self.animated());
+        }
+        if fade >= 1. {
+            self.source = None;
+        }
+        self.duration = 1.;
+        self.elapsed = fade;
+        self.project.select_clip(clip)?;
+        self.frame = t;
+        Ok(self.pose())
+    }
     pub fn playing(&self) -> bool {
         self.playing
     }
@@ -220,7 +242,7 @@ impl Mixer {
         self.overlays = next;
         Ok(())
     }
-    fn pose(&self) -> Pose {
+    pub(super) fn pose(&self) -> Pose {
         let mut pose = self.animated();
         for (index, item) in &self.overlays {
             let w = item.weight;

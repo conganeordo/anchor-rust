@@ -1,5 +1,7 @@
 # Anchor · Rust 运行时
 
+本库提供共享动画核心。Godot 的 AnchorCore 通过同级 anchor-godot/native 引用本库。EngineRig 接受宿主管理的纹理槽，复用工程加载、混合、锚点约束和变形。advance_clock 统一循环和事件边界。Godot 保留资源、信号、绘制和自定义效果回调。独立 Rust 应用无需安装 Godot。
+
 MIT。运行 `cargo test --locked`，使用 `cargo build --release --locked` 构建命令行和库。
 
 ## Rust

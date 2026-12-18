@@ -1,6 +1,8 @@
 //! Evaluation of editable version 2 Anchor documents. No Godot process or
 //! pre-baked animation is needed. All sample state is local to the call.
+mod engine;
 mod mixer;
+pub use engine::EngineRig;
 pub use mixer::{Mixer, Overlay};
 mod math;
 mod mesh;
@@ -132,6 +134,9 @@ pub struct Project {
 impl Project {
     /// Load and validate all clips and texture references before sampling.
     pub fn load(bytes: &[u8]) -> Result<Self, String> {
+        Self::load_with_images(bytes, true)
+    }
+    fn load_with_images(bytes: &[u8], images: bool) -> Result<Self, String> {
         let mut doc: Document = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
         if doc.anchor != 2 || doc.mode > 2 {
             return Err("expected an Anchor 2 project".into());
@@ -217,9 +222,11 @@ impl Project {
                 return Err(format!("invalid layer: {}", l.title));
             }
             for src in l.assets.drain(..) {
-                l.pixels.push(decode_png(src)?);
+                if images {
+                    l.pixels.push(decode_png(src)?);
+                }
             }
-            l.prepare(&doc.points)?;
+            l.prepare(&doc.points, !images)?;
             for (a, &i) in l.ids.iter().enumerate() {
                 for (b, &j) in l.ids.iter().enumerate().skip(a + 1) {
                     if l.soft && b != a + 1 {

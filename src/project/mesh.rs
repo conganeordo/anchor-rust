@@ -34,16 +34,17 @@ impl Effect {
             })
         })
     }
-    fn validate(&self) -> Result<(), String> {
+    fn builtin(&self) -> bool {
+        matches!(
+            self.id.as_str(),
+            "弹簧" | "头发" | "裙摆" | "重力" | "呼吸" | "眨眼" | "圆形碰撞" | "波浪"
+        )
+    }
+    fn validate(&self, hosted: bool) -> Result<(), String> {
         if !(1.0..=100.).contains(&self.cycles) || !(0.01..=5.).contains(&self.damping) {
             return Err("invalid effect parameters".into());
         }
-        if self.enabled
-            && !matches!(
-                self.id.as_str(),
-                "弹簧" | "头发" | "裙摆" | "重力" | "呼吸" | "眨眼" | "圆形碰撞" | "波浪"
-            )
-        {
+        if self.enabled && !hosted && !self.builtin() {
             return Err(format!(
                 "unsupported effect '{}': bake a motion file in Godot",
                 self.id
@@ -192,9 +193,9 @@ impl Layer {
             .reduce(f32::min)
             .unwrap_or(fallback)
     }
-    pub(super) fn prepare(&mut self, pins: &[Pin]) -> Result<(), String> {
+    pub(super) fn prepare(&mut self, pins: &[Pin], hosted: bool) -> Result<(), String> {
         for fx in &self.effects {
-            fx.validate()?
+            fx.validate(hosted)?
         }
         let flexible = self.soft && self.ids.len() > 1;
         match (&self.coords, &self.weights, &self.tris) {
@@ -260,8 +261,11 @@ impl Layer {
         turn: f32,
         magnify: f32,
     ) -> Vec<Point> {
+        self.geometry_with(r, p, t, [turn, magnify], |_, _| {})
+    }
+    pub(super) fn warp(&self, r: &Project, p: &[V], x: V, soft: bool, [turn, magnify]: Point) -> V {
         let stretch = r.doc.mode == 2;
-        let warp = |x: V, soft: bool| match self.ids.as_slice() {
+        match self.ids.as_slice() {
             [] => {
                 self.origin
                     + self.size * 0.5
@@ -269,7 +273,18 @@ impl Layer {
             }
             &[id] => p[id] + (x - self.local[0]).rotate(self.angle + turn.to_radians()) * magnify,
             _ => Fit::new(self, &r.doc.points, x, soft).eval(&self.ids, p, stretch),
-        };
+        }
+    }
+    pub(super) fn geometry_with(
+        &self,
+        r: &Project,
+        p: &[V],
+        t: f32,
+        transform: Point,
+        mut host: impl FnMut(usize, &mut [V]),
+    ) -> Vec<Point> {
+        let stretch = r.doc.mode == 2;
+        let warp = |x, soft| self.warp(r, p, x, soft, transform);
         let [base, right, bottom] = if self.ids.len() <= 1 {
             [V::default(), v(self.size.x, 0.), v(0., self.size.y)].map(|x| warp(x, false))
         } else if self.rigid.is_empty() {
@@ -301,8 +316,15 @@ impl Layer {
         }
         if !self.effects.is_empty() {
             let center = warp(self.size * 0.5, self.soft);
-            for fx in self.effects.iter().filter(|fx| fx.enabled) {
-                fx.apply(self, &mut verts, center, r, t)
+            for (index, fx) in self.effects.iter().enumerate() {
+                if !fx.enabled {
+                    continue;
+                }
+                if fx.builtin() {
+                    fx.apply(self, &mut verts, center, r, t)
+                } else {
+                    host(index, &mut verts)
+                }
             }
         }
         if let Some(weights) = &self.weights {
