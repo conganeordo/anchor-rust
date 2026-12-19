@@ -10,6 +10,7 @@ mod material;
 mod math;
 mod mesh;
 mod seam;
+mod secondary;
 mod solver;
 mod tracks;
 use super::{decode_png, render_draws, Draw, Event, Point};
@@ -145,6 +146,7 @@ pub struct Project {
     attachments: Vec<usize>,
     joins: Vec<seam::Join>,
     guards: Vec<seam::Guard>,
+    history: secondary::History,
 }
 impl Project {
     /// Load and validate all clips and texture references before sampling.
@@ -255,6 +257,7 @@ impl Project {
         let attachments = attachment::order(&doc.points)?;
         let joins = seam::compile(&doc.layers)?;
         Ok(Self {
+            history: secondary::History::default(),
             guards: seam::guards(&doc.layers, &joins),
             joins,
             doc,

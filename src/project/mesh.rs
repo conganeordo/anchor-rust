@@ -35,6 +35,9 @@ impl Effect {
         })
     }
     fn builtin(&self) -> bool {
+        if super::secondary::PRESETS.contains(&self.id.as_str()) {
+            return true;
+        }
         matches!(
             self.id.as_str(),
             "弹簧" | "头发" | "裙摆" | "重力" | "呼吸" | "眨眼" | "圆形碰撞" | "波浪"
@@ -66,6 +69,24 @@ impl Effect {
         let fx_damping = get("damping", self.damping);
         let fx_x = get("x", self.x as f64) as f32;
         let fx_y = get("y", self.y as f64) as f32;
+        if super::secondary::PRESETS.contains(&self.id.as_str()) {
+            let response = super::secondary::Response::sample(
+                r,
+                l,
+                t,
+                [
+                    fx_amount as f32,
+                    fx_cycles as f32,
+                    fx_damping as f32,
+                    fx_x,
+                    fx_y,
+                ],
+            );
+            for (vert, &distance) in verts.iter_mut().zip(&l.distances) {
+                *vert += response.offset(&self.id, distance);
+            }
+            return;
+        }
         let phase = TAU * t as f64 * fx_cycles / r.len() as f64;
         let ratio = fx_cycles * r.fps() as f64 / (r.len() as f64 * 1.6);
         let (a, b) = (1. - ratio * ratio, 2. * fx_damping * ratio);
