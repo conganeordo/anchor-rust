@@ -365,7 +365,9 @@ impl Layer {
                 self.prevent_flips(&mut verts, &reference)
             }
         }
-        verts.into_iter().map(Into::into).collect()
+        let mut result: Vec<Point> = verts.into_iter().map(Into::into).collect();
+        self.protect_tip(&mut result);
+        result
     }
     fn prevent_flips(&self, verts: &mut [V], base: &[V]) {
         for _ in 0..10 {

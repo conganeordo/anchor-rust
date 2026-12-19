@@ -204,9 +204,9 @@ pub(super) fn compile(layers: &[Layer]) -> Result<Vec<Join>, String> {
 // A later seam can fold a mesh even when its individual layer passed
 // flip protection. Keep both spans pinned, project the free vertices only.
 pub(super) struct Guard {
-    ids: [usize; 3],
-    free: [bool; 3],
-    min_area: f32,
+    pub(super) ids: [usize; 3],
+    pub(super) free: [bool; 3],
+    pub(super) min_area: f32,
 }
 pub(super) fn guards(layers: &[Layer], joins: &[Join]) -> Vec<Guard> {
     if joins.is_empty() {
@@ -265,7 +265,7 @@ pub(super) fn guards(layers: &[Layer], joins: &[Join]) -> Vec<Guard> {
 }
 
 impl Guard {
-    fn project(&self, points: &mut [Point]) -> bool {
+    pub(super) fn project(&self, points: &mut [Point]) -> bool {
         let [a, b, c] = self.ids.map(|i| super::math::v(points[i][0], points[i][1]));
         let area = (b - a).cross(c - a);
         if area / self.min_area >= 0.98 {

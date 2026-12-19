@@ -17,6 +17,8 @@ pub(super) struct Strip {
     pub(super) pins: [usize; 3],
     #[serde(default)]
     pub(super) swing: bool,
+    #[serde(default)]
+    pub(super) terminal: bool,
     from: f32,
     to: f32,
     round: f32,
@@ -53,6 +55,7 @@ impl Layer {
                 || b == c
                 || a == c
                 || a.max(b).max(c) >= n
+                || (s.terminal && (!self.ids.contains(&c) || self.ids.len() < 2 || s.from >= 2.))
                 || s.from >= s.to
                 || s.from < -4.
                 || s.to > 6.
@@ -62,6 +65,35 @@ impl Layer {
             }
         }
         Ok(())
+    }
+
+    pub(super) fn protect_tip(&self, vertices: &mut [super::Point]) {
+        let Some(strip) = self.strip.as_ref().filter(|s| s.terminal) else {
+            return;
+        };
+        let bind = self.local[self.ids.iter().position(|&i| i == strip.pins[2]).unwrap()];
+        let mut guards = Vec::new();
+        for &ids in self.indices.as_chunks::<3>().0 {
+            let [a, b, c] = ids.map(|i| self.rest_vertex(i));
+            let min_area = (b - a).cross(c - a) * 0.08;
+            let free = ids.map(|i| self.rest_vertex(i).y < bind.y);
+            if min_area.abs() > 1e-7 && free.contains(&true) {
+                guards.push(super::seam::Guard {
+                    ids,
+                    free,
+                    min_area,
+                });
+            }
+        }
+        for _ in 0..48 {
+            let mut changed = false;
+            for guard in &guards {
+                changed |= guard.project(vertices);
+            }
+            if !changed {
+                break;
+            }
+        }
     }
 
     pub(super) fn deform(&self, p: &[V], vertices: &mut [V], map: impl Fn(V) -> V) {
@@ -74,11 +106,47 @@ impl Layer {
             let turn = u.cross(v).atan2(u.dot(v));
             let k = l.min(m) * strip.round;
             let r = k / (turn.abs() * 0.5).tan().max(1e-6);
+            // A rigid terminal is part of this same UV mesh. Its pivot is
+            // the final strip pin, in the original local binding coordinates.
+            let tip = if strip.terminal {
+                let bind = self.local[self.ids.iter().position(|&id| id == strip.pins[2]).unwrap()];
+                // On an ordered chain only points distal to the pivot
+                // determine terminal rotation. Upstream bending must not tip it.
+                let slot = self.ids.iter().position(|&id| id == strip.pins[2]).unwrap();
+                let last = self.ids.len() - 1;
+                let right = if slot < last {
+                    let dt = self.local[last] - self.local[last - 1];
+                    let now = p[self.ids[last]] - p[self.ids[last - 1]];
+                    if dt.length() > 0.00001 && now.length() > 0.00001 {
+                        super::math::v(dt.dot(now), dt.cross(now)).normal()
+                    } else {
+                        v.perp()
+                    }
+                } else {
+                    (map(super::math::v(1., 0.)) - map(V::default())).normal()
+                };
+                Some((bind, right))
+            } else {
+                None
+            };
             if l.min(m) > 0.001 {
                 for (q, &[x, y]) in vertices.iter_mut().zip(&self.uv) {
-                    let t = strip.from + (strip.to - strip.from) * y - 1.;
+                    let (t, w) = if let Some((pivot, right)) = tip {
+                        let row = y * self.size.y;
+                        let w = x * self.size.x - pivot.x;
+                        if row >= pivot.y {
+                            *q = c + right * w - right.perp() * (row - pivot.y);
+                            continue;
+                        }
+                        (strip.from + (2. - strip.from) * row / pivot.y - 1., w)
+                    } else {
+                        (
+                            strip.from + (strip.to - strip.from) * y - 1.,
+                            (x - 0.5) * self.size.x,
+                        )
+                    };
                     let d = t * if t < 0. { l } else { m };
-                    let w = (x - 0.5) * self.size.x;
+
                     let (center, tangent) = if d <= -k || turn.abs() < 0.0001 {
                         (b + u * d, u)
                     } else if d >= k {
@@ -101,6 +169,14 @@ impl Layer {
                         w
                     };
                     *q = center + tangent.perp() * width;
+                    if let Some((_, right)) = tip {
+                        // Match the exact terminal cross section without twisting
+                        // the free end when the guide chain swings.
+                        let h = ((t - 0.18) / 0.82).clamp(0., 1.);
+                        let mix = h * h * (3. - 2. * h);
+                        *q = center
+                            + tangent.perp().lerp(right, mix) * ((1. - mix) * width + mix * w);
+                    }
                 }
             }
         }
