@@ -143,6 +143,34 @@ impl Project {
         }
         best
     }
+    // Pull the incoming contact towards its moving target. Smooth takeover
+    // starts at zero weight, even when interrupted by a third clip.
+    pub(super) fn handoff(&self, p: &mut [V], t: f32, u: f32) {
+        let clip = self.clip();
+        let solver = self.solver(clip, t);
+        for c in &clip.contacts {
+            if t < c.start as f32 || t > c.end as f32 {
+                continue;
+            }
+            let q = (t - c.start as f32) / (c.end - c.start).max(1) as f32;
+            let w = (u * 2.).min(1.);
+            for (&i, &goal) in c.pins.iter().zip(&c.targets) {
+                let a = &self.doc.points[i];
+                let ctrl = solver.control(i);
+                if ctrl.locked || a.fixed || (a.attachment.is_some() && ctrl.follow) {
+                    continue;
+                }
+                p[i] = p[i].lerp(
+                    goal - c.displacement * q,
+                    w * w
+                        * (3. - 2. * w)
+                        * c.weight
+                        * fade(t - c.start as f32, c.ease_in)
+                        * fade(c.end as f32 - t, c.ease_out),
+                );
+            }
+        }
+    }
     /// Follow world travel from the first sample of a plant. Existing
     /// offsets decay with the same blend as the rest of the pose.
     pub(super) fn preserve_support(

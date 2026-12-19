@@ -39,6 +39,9 @@ impl EngineRig {
         }
         Ok(output)
     }
+    pub fn queue_waypoint(&mut self, clip: &str, t: f32) -> bool {
+        self.0.queue_waypoint(clip, t)
+    }
     pub fn support_frame(&self, name: &str, time: f32, positions: &[Point]) -> Option<f32> {
         let points = positions.iter().copied().map(vec2).collect::<Vec<_>>();
         self.0.project_ref().support_frame(name, time, &points)

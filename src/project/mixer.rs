@@ -39,6 +39,8 @@ pub struct Mixer {
     textures: std::collections::HashMap<String, image::RgbaImage>,
     project: Project,
     source: Option<Pose>,
+    via: Option<Vec<V>>,
+    pending: Option<Vec<V>>,
     entry_frame: f32,
     duration: f64,
     elapsed: f64,
@@ -55,6 +57,8 @@ impl Mixer {
         Self {
             project,
             source: None,
+            via: None,
+            pending: None,
             entry_frame: 0.,
             targets: Default::default(),
             textures: Default::default(),
@@ -80,6 +84,7 @@ impl Mixer {
     ) -> Result<Pose, String> {
         if start {
             self.source = Some(self.animated());
+            self.via = self.pending.take();
         }
         if start || fade == 0. {
             self.entry_frame = t as f32;
@@ -92,6 +97,21 @@ impl Mixer {
         self.project.select_clip(clip)?;
         self.frame = t;
         Ok(self.pose())
+    }
+    /// Stage a corrective pose for the next nonzero fade. No events are emitted.
+    pub fn queue_waypoint(&mut self, clip: &str, frame: f32) -> bool {
+        self.pending = None;
+        if clip.is_empty() {
+            return true;
+        }
+        let Some(c) = self.project.doc.clips.iter().find(|c| c.title == clip) else {
+            return false;
+        };
+        if !frame.is_finite() || frame < 0. || frame >= c.length as f32 {
+            return false;
+        }
+        self.pending = Some(self.project.clip_pose(c, frame).positions);
+        true
     }
     pub fn playing(&self) -> bool {
         self.playing
@@ -150,6 +170,7 @@ impl Mixer {
         let source = (seconds > 0.).then(|| self.animated());
         self.project.select_clip(name)?;
         self.source = source;
+        self.via = self.pending.take();
         self.elapsed = 0.;
         self.duration = seconds.max(0.);
         let mut clock = Playback::new(&self.project);
@@ -197,6 +218,12 @@ impl Mixer {
             for (v, origin) in result.positions.iter_mut().zip(&from.positions) {
                 *v = origin.lerp(*v, u);
             }
+            if let Some(via) = &self.via {
+                let blend = 16. * u * u * (1. - u) * (1. - u);
+                for (v, m) in result.positions.iter_mut().zip(via) {
+                    *v = v.lerp(*m, blend);
+                }
+            }
             for (b, a) in result.properties.iter_mut().zip(&from.properties) {
                 if u < 0.5 {
                     b.variant = a.variant;
@@ -206,12 +233,19 @@ impl Mixer {
                 b.magnify = a.magnify + (b.magnify - a.magnify) * u;
             }
             if u > 0. {
-                let held = self.project.preserve_support(
+                let mut held = self.project.preserve_support(
                     &mut result.positions,
                     self.entry_frame,
                     self.frame as f32,
                     u,
                 );
+                if self.smooth_fade || self.via.is_some() {
+                    self.project
+                        .handoff(&mut result.positions, self.frame as f32, u);
+                    for (i, v) in &mut held {
+                        *v = result.positions[*i];
+                    }
+                }
                 self.solver().project(&mut result.positions, 48, &held);
             }
         }

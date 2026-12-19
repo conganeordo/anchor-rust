@@ -3,8 +3,37 @@
 use super::{Layer, Point, Project, V};
 use serde::Deserialize;
 
+#[derive(Clone, Copy, Deserialize, Default, PartialEq)]
+#[serde(rename_all = "snake_case")]
+enum Mode {
+    #[default]
+    Weld,
+    Region,
+    Shared,
+    Section,
+    Angle,
+    Distance,
+}
+
+#[derive(Deserialize, Default, Clone, Copy)]
+struct Options {
+    #[serde(default)]
+    mode: Mode,
+    #[serde(default)]
+    slide: f32,
+    #[serde(default)]
+    start: f32,
+    #[serde(default)]
+    end: f32,
+    #[serde(default)]
+    disabled: bool,
+    #[serde(default)]
+    area: f32,
+}
 #[derive(Deserialize)]
 pub(super) struct Seam {
+    #[serde(flatten)]
+    opts: Options,
     other: usize,
     edge: [usize; 2],
     paired: [usize; 2],
@@ -84,6 +113,8 @@ impl Span {
 }
 
 pub(super) struct Join {
+    opts: Options,
+    copy: (usize, usize, usize),
     a: Span,
     b: Span,
     overlap: f32,
@@ -97,6 +128,7 @@ pub(super) fn compile(layers: &[Layer]) -> Result<Vec<Join>, String> {
     }
     let mut joins = vec![];
     let mut occupied = std::collections::HashSet::new();
+    let mut followers = std::collections::HashSet::new();
     for (i, l) in layers.iter().enumerate() {
         for s in &l.seams {
             if i == s.other
@@ -110,14 +142,37 @@ pub(super) fn compile(layers: &[Layer]) -> Result<Vec<Join>, String> {
             }
             let a = Span::new(l, s.edge, base[i], s.radius)?;
             let b = Span::new(&layers[s.other], s.paired, base[s.other], s.radius)?;
-            if a.ends
-                .iter()
-                .chain(b.ends.iter())
-                .any(|id| !occupied.insert(*id))
+            let o = s.opts;
+            if !(0.0..=10000.).contains(&o.slide)
+                || !(0.0..=1.).contains(&o.area)
+                || !(-100000.0..=100000.).contains(&o.start)
+                || !(-100000.0..=100000.).contains(&o.end)
+                || (matches!(o.mode, Mode::Angle | Mode::Distance)
+                    && (o.end - o.start).abs() < 0.0001)
+            {
+                return Err("invalid interface settings".into());
+            }
+            if o.disabled {
+                continue;
+            }
+            if o.mode == Mode::Shared
+                && (!followers.insert(i)
+                    || l.uv != layers[s.other].uv
+                    || l.indices != layers[s.other].indices)
+            {
+                return Err("shared surface requires matching topology and a single driver".into());
+            }
+            if matches!(o.mode, Mode::Weld | Mode::Region | Mode::Section)
+                && a.ends
+                    .iter()
+                    .chain(b.ends.iter().filter(|_| o.mode == Mode::Weld))
+                    .any(|id| !occupied.insert(*id))
             {
                 return Err("seam endpoint already attached".into());
             }
             joins.push(Join {
+                opts: o,
+                copy: (base[i], base[s.other], l.uv.len()),
                 a,
                 b,
                 overlap: s.overlap,
@@ -126,6 +181,22 @@ pub(super) fn compile(layers: &[Layer]) -> Result<Vec<Join>, String> {
             });
         }
     }
+    for (i, l) in layers.iter().enumerate() {
+        for s in l.seams.iter().filter(|s| !s.opts.disabled) {
+            if followers.contains(&s.other)
+                || (followers.contains(&i) && s.opts.mode != Mode::Shared)
+            {
+                return Err("a shared follower cannot drive other constraints".into());
+            }
+        }
+    }
+    joins.sort_by_key(|s| match s.opts.mode {
+        Mode::Angle | Mode::Distance => 0,
+        Mode::Section => 1,
+        Mode::Weld => 2,
+        Mode::Region => 3,
+        Mode::Shared => 4,
+    });
     Ok(joins)
 }
 
@@ -141,8 +212,24 @@ pub(super) fn guards(layers: &[Layer], joins: &[Join]) -> Vec<Guard> {
         return vec![];
     }
     let mut fixed = vec![false; layers.iter().map(|l| l.uv.len()).sum()];
+    let mut floors = vec![0.1_f32; fixed.len()];
+    let mut protect = vec![false; fixed.len()];
     for j in joins {
-        for s in [&j.a, &j.b] {
+        if j.opts.mode == Mode::Shared {
+            continue;
+        }
+        let (start, _, n) = j.copy;
+        for v in start..start + n {
+            floors[v] = floors[v].max(j.opts.area);
+            protect[v] = true;
+        }
+        if matches!(j.opts.mode, Mode::Angle | Mode::Distance) {
+            continue;
+        }
+        for s in [&j.a, &j.b]
+            .into_iter()
+            .take(if j.opts.mode == Mode::Weld { 2 } else { 1 })
+        {
             for i in s.ends {
                 fixed[i] = true;
             }
@@ -156,12 +243,12 @@ pub(super) fn guards(layers: &[Layer], joins: &[Join]) -> Vec<Guard> {
     let mut constraints = vec![];
     let mut base = 0;
     for l in layers {
-        if fixed[base..base + l.uv.len()].contains(&true) {
+        if protect[base] || fixed[base..base + l.uv.len()].contains(&true) {
             for &tri in l.indices.as_chunks::<3>().0 {
                 let [a, b, c] = tri.map(|i| l.rest_vertex(i));
                 let ids = tri.map(|i| base + i);
                 let free = ids.map(|i| !fixed[i]);
-                let min_area = (b - a).cross(c - a) * 0.10;
+                let min_area = (b - a).cross(c - a) * floors[base];
                 if min_area.abs() > 1e-7 && free.contains(&true) {
                     constraints.push(Guard {
                         ids,
@@ -210,6 +297,55 @@ impl Project {
         for join in &self.joins {
             let [a, b] = join.a.endpoints(p);
             let [c, d] = join.b.endpoints(p);
+            let o = join.opts;
+            if o.mode == Mode::Shared {
+                continue;
+            }
+            if o.mode != Mode::Weld {
+                let ab = b - a;
+                let cd = d - c;
+                if ab.length() < 1e-5 || cd.length() < 1e-5 {
+                    continue;
+                }
+                let axis = ab.normal();
+                let center = (a + b) * 0.5;
+                let target = (c + d) * 0.5;
+                if matches!(o.mode, Mode::Angle | Mode::Distance) {
+                    let driver = if o.mode == Mode::Angle {
+                        ab.cross(cd).abs().atan2(ab.dot(cd)).to_degrees()
+                    } else {
+                        (target - center).length()
+                    };
+                    let t = ((driver - o.start) / (o.end - o.start)).clamp(0., 1.);
+                    let delta = axis.perp() * (join.overlap * t * t * (3. - 2. * t));
+                    join.a.move_to(p, [a + delta, b + delta]);
+                    continue;
+                }
+                let extent = ab
+                    .length()
+                    .clamp(join.a.width * join.protect, join.a.width * join.limit);
+                let half = axis * (extent * 0.5);
+                let mut mid = center;
+                if o.mode == Mode::Region {
+                    let along = cd.normal();
+                    let travel = o
+                        .slide
+                        .min((cd.length() * 0.5 - half.dot(along).abs()).max(0.));
+                    // With signed depth, keep even the shallower end inside the socket.
+                    let depth = if join.overlap == 0. {
+                        0.
+                    } else {
+                        join.overlap + join.overlap.signum() * half.dot(along.perp()).abs()
+                    };
+                    mid = target
+                        + along * (center - target).dot(along).clamp(-travel, travel)
+                        + along.perp() * depth;
+                }
+                let ends = [mid - half, mid + half];
+                join.a.move_to(p, ends);
+                held.push((&join.a, ends));
+                continue;
+            }
             let middle = (a + b + c + d) * 0.25;
             let both = ((b - a) + (d - c)) * 0.5;
             let axis = if both.length() > 0.0001 {
@@ -227,23 +363,17 @@ impl Project {
             let right = [middle - half + normal, middle + half + normal];
             join.a.move_to(p, left);
             join.b.move_to(p, right);
-            held.push((left, right));
+            held.push((&join.a, left));
+            held.push((&join.b, right));
         }
         // Neighbouring falloffs must not move already constrained endpoints.
-        for (j, (a, b)) in self.joins.iter().zip(held) {
-            for (i, v) in
-                j.a.ends
-                    .into_iter()
-                    .zip(a)
-                    .chain(j.b.ends.into_iter().zip(b))
-            {
+        for (side, ends) in held {
+            for (i, v) in side.ends.into_iter().zip(ends) {
                 p[i] = v.into();
             }
-            for (side, ends) in [(&j.a, a), (&j.b, b)] {
-                for &(i, u, weight) in &side.support {
-                    if weight == 1. {
-                        p[i] = ends[0].lerp(ends[1], u).into();
-                    }
+            for &(i, u, w) in &side.support {
+                if w == 1. {
+                    p[i] = ends[0].lerp(ends[1], u).into();
                 }
             }
         }
@@ -254,6 +384,12 @@ impl Project {
             }
             if !changed {
                 break;
+            }
+        }
+        for j in &self.joins {
+            if j.opts.mode == Mode::Shared {
+                let (to, from, n) = j.copy;
+                p.copy_within(from..from + n, to);
             }
         }
     }
