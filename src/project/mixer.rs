@@ -215,8 +215,46 @@ impl Mixer {
             if self.smooth_fade {
                 u = u * u * (3. - 2. * u)
             }
+            // Interpolate the root direction and signed articulation separately.
+            // Linear world-space blends can pass through a fully folded strip.
+            let mut swings = Vec::new();
+            if self.via.is_none() && u > 0. && u < 1. {
+                let solver = self.solver();
+                for s in self
+                    .project
+                    .doc
+                    .layers
+                    .iter()
+                    .filter_map(|l| l.strip.as_ref())
+                    .filter(|s| s.swing)
+                {
+                    let [a, b, c] = s.pins;
+                    if solver.anchored(b)
+                        || solver.anchored(c)
+                        || swings.iter().any(|(ids, _, _)| *ids == s.pins)
+                    {
+                        continue;
+                    }
+                    let segments = |p: &[V]| (p[b] - p[a], p[c] - p[b]);
+                    let (x, y) = segments(&from.positions);
+                    let (z, w) = segments(&result.positions);
+                    if x.length().min(y.length()).min(z.length()).min(w.length()) < 0.001 {
+                        continue;
+                    }
+                    let angle = |v: V, q: V| v.cross(q).atan2(v.dot(q));
+                    let t = x.normal().rotate(angle(x, z) * u);
+                    let d = t * (x.length() * (1. - u) + z.length() * u);
+                    let e = t.rotate(angle(x, y) * (1. - u) + angle(z, w) * u)
+                        * (y.length() * (1. - u) + w.length() * u);
+                    swings.push((s.pins, d, e));
+                }
+            }
             for (v, origin) in result.positions.iter_mut().zip(&from.positions) {
                 *v = origin.lerp(*v, u);
+            }
+            for ([a, b, c], d, e) in swings {
+                result.positions[b] = result.positions[a] + d;
+                result.positions[c] = result.positions[b] + e;
             }
             if let Some(via) = &self.via {
                 let blend = 16. * u * u * (1. - u) * (1. - u);

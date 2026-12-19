@@ -13,6 +13,7 @@ enum Mode {
     Section,
     Angle,
     Distance,
+    Probe,
 }
 
 #[derive(Deserialize, Default, Clone, Copy)]
@@ -152,7 +153,7 @@ pub(super) fn compile(layers: &[Layer]) -> Result<Vec<Join>, String> {
             {
                 return Err("invalid interface settings".into());
             }
-            if o.disabled {
+            if o.disabled || o.mode == Mode::Probe {
                 continue;
             }
             if o.mode == Mode::Shared
@@ -195,7 +196,7 @@ pub(super) fn compile(layers: &[Layer]) -> Result<Vec<Join>, String> {
         Mode::Section => 1,
         Mode::Weld => 2,
         Mode::Region => 3,
-        Mode::Shared => 4,
+        Mode::Shared | Mode::Probe => 4,
     });
     Ok(joins)
 }

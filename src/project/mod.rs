@@ -6,6 +6,7 @@ mod engine;
 mod mixer;
 pub use engine::EngineRig;
 pub use mixer::{Mixer, Overlay};
+mod deform;
 mod material;
 mod math;
 mod mesh;
@@ -118,6 +119,10 @@ struct Layer {
     material: Option<material::Material>,
     #[serde(default)]
     seams: Vec<seam::Seam>,
+    #[serde(default)]
+    fields: Vec<deform::Field>,
+    strip: Option<deform::Strip>,
+    cut: Option<[usize; 2]>,
     #[serde(skip)]
     constraints: material::Constraints,
     tris: Option<Vec<usize>>,
@@ -485,6 +490,7 @@ impl Project {
                     vertices,
                     uv: &l.uv,
                     indices: &l.indices,
+                    cut: l.cut,
                     texture: &l.pixels[variant],
                     opacity,
                 }

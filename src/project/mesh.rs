@@ -252,6 +252,7 @@ impl Layer {
             }
             _ => return Err("incomplete custom mesh".into()),
         }
+        self.check_deform(pins.len())?;
         self.prepare_material()?;
         if self.wind || !self.effects.is_empty() {
             self.distances = self
@@ -330,6 +331,10 @@ impl Layer {
                 }
             })
             .collect();
+        self.deform(p, &mut verts, |q| {
+            warp(v(q.x * self.size.x, q.y * self.size.y), false)
+        });
+        let surface = (self.strip.is_some() || !self.fields.is_empty()).then(|| verts.clone());
         if self.wind {
             for ((vert, &uv), &dist) in verts.iter_mut().zip(&self.uv).zip(&self.distances) {
                 let phase = TAU * t as f64 / r.len() as f64 - uv[1] as f64 * 3. + uv[0] as f64 * 2.;
@@ -350,7 +355,8 @@ impl Layer {
             }
         }
         if let Some(weights) = &self.weights {
-            let reference: Vec<_> = self.uv.iter().copied().map(rigid).collect();
+            let reference: Vec<_> =
+                surface.unwrap_or_else(|| self.uv.iter().copied().map(rigid).collect());
             for (i, x) in verts.iter_mut().enumerate() {
                 *x = reference[i].lerp(*x, weights[i]);
             }

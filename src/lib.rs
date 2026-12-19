@@ -60,6 +60,7 @@ struct Layer {
     name: String,
     uv: Vec<Point>,
     triangles: Vec<usize>,
+    cut: Option<[usize; 2]>,
     images: Vec<String>,
     skins: HashMap<String, usize>,
     #[serde(skip)]
@@ -80,6 +81,7 @@ pub struct Draw<'a> {
     pub vertices: Vec<Point>,
     pub uv: &'a [Point],
     pub indices: &'a [usize],
+    pub cut: Option<[usize; 2]>,
     pub texture: &'a RgbaImage,
     pub opacity: f32,
 }
@@ -108,6 +110,9 @@ impl Player {
         }
         for layer in &mut p.layers {
             if layer.uv.len() < 3
+                || layer
+                    .cut
+                    .is_some_and(|[a, b]| a == b || a.max(b) >= layer.uv.len())
                 || layer.triangles.is_empty()
                 || !layer.triangles.len().is_multiple_of(3)
                 || layer.triangles.iter().any(|i| *i >= layer.uv.len())
@@ -200,6 +205,7 @@ impl Player {
                     vertices: interpolate(&x.points, &y.points, t),
                     uv: &l.uv,
                     indices: &l.triangles,
+                    cut: l.cut,
                     texture: &l.pixels[variant],
                     opacity: x.opacity + (y.opacity - x.opacity) * t,
                 }
@@ -309,7 +315,14 @@ fn triangle(img: &mut RgbaImage, d: &Draw<'_>, ids: &[usize], seen: &mut [u8], m
             if seen[idx] == mark {
                 continue;
             }
-            let ap = sub([x as f32 + 0.5, y as f32 + 0.5], a);
+            let pixel = [x as f32 + 0.5, y as f32 + 0.5];
+            if let Some([s, e]) = d.cut {
+                let origin = d.vertices[s];
+                if cross(sub(d.vertices[e], origin), sub(pixel, origin)) < 0. {
+                    continue;
+                }
+            }
+            let ap = sub(pixel, a);
             let u = cross(ap, ac) / det;
             let v = cross(ab, ap) / det;
             if u < -1e-5 || v < -1e-5 || u + v > 1.00001 {
@@ -344,6 +357,7 @@ mod tests {
                     vertices: vec![[x, 0.], [x + 4., 0.], [x, 4.]],
                     uv: &[[0., 0.]; 3],
                     indices: &[0, 1, 2],
+                    cut: None,
                     texture: if i == 255 { &blue } else { &red },
                     opacity: 1.,
                 }
