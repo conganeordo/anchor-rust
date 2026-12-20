@@ -1,19 +1,24 @@
 # Anchor · Rust 运行时
 
-本库提供共享动画核心。Godot 的 AnchorCore 通过同级 anchor-godot/native 引用本库。EngineRig 接受宿主管理的纹理槽，复用工程加载、混合、锚点约束和变形。advance_clock 统一循环和事件边界。Godot 保留资源、信号、绘制和自定义效果回调。独立 Rust 应用无需安装 Godot。
+独立应用可通过 Rust 库或 CLI 播放工程和烘焙动画。Godot 插件复用同一套时钟、约束与形变求解。
 
-MIT。运行 `cargo test --locked`，使用 `cargo build --release --locked` 构建命令行和库。
+|任务|依赖|
+|---|---|
+|播放、列举片段、渲染 PNG 或 GIF|Rust 1.94+ 和平台链接器|
+|inspect、apply、validate、preview、export、session|另需 Godot 4.8 与同步过插件的 [编辑器](https://github.com/conganeordo/anchor-editor)|
+|在 Godot 游戏中播放|直接安装[预编译插件](https://github.com/conganeordo/anchor-godot/releases)|
 
-## Rust
+## 第一次渲染
 
-在本仓库中运行下列命令，将示例文件路径替换为自己的工程或烘焙文件。
+在仓库根目录运行以下 PowerShell 命令，下载[宝箱工程](https://github.com/conganeordo/anchor-godot/blob/main/tests/chest.anchor.json)，列出片段并渲染第 6 帧。
 
 ```powershell
-cargo run --release --locked -- samples/lamp.anchor.json --list
-cargo run --release --locked -- samples/lamp.anchor.json frame.png 24
-cargo run --release --locked -- samples/lamp.motion.json loop.gif
-cargo run --release --locked -- samples/lamp.anchor.json crop.png 12.5 --size 640x480 --center 15,0 --height 460
+Invoke-WebRequest https://raw.githubusercontent.com/conganeordo/anchor-godot/main/tests/chest.anchor.json -OutFile chest.anchor.json
+cargo run --release --locked -- chest.anchor.json --list
+cargo run --release --locked -- chest.anchor.json frame.png 6 --size 640x480 --center 0,0 --height 460
 ```
+
+## Rust 接入
 
 第三个位置参数是帧号，第四个是套装名。--clip 指定工程片段，默认使用保存时的活动片段。未知套装在未定义它的层上沿用当前贴图。CLI 默认取景中心为原点、高度 512 个单位，PNG 默认输出 1024 方图，GIF 默认 512 方图。CLI 不自动套用编辑器的导出范围或音频设置。GIF 按累计时长分配百分之一秒的帧间隔，超过 100 fps 会拒绝。
 
@@ -22,21 +27,20 @@ cargo run --release --locked -- samples/lamp.anchor.json crop.png 12.5 --size 64
 ```rust
 use anchor_runtime::{Playback, Project, render_draws};
 
-fn update(bytes: &[u8]) -> Result<(), String> {
-    let project = Project::load(bytes)?;
-    let mut clock = Playback::new(&project);
+fn start(project: &Project) -> Playback<'_> {
+    let mut clock = Playback::new(project);
     for event in clock.play(true).events { println!("{event}"); }
-    let tick = clock.tick(1.0 / 60.0)?;
-    for name in tick.events {
-        println!("{name}");
-    }
-    let draws = clock.sample(None);
-    let _pixels = render_draws(draws, 640, 480, 1.0, [0.0, 0.0])?;
+    clock
+}
+
+fn update(clock: &mut Playback<'_>, dt: f64) -> Result<(), String> {
+    for name in clock.tick(dt)?.events { println!("{name}"); }
+    let _pixels = render_draws(clock.sample(None), 640, 480, 1.0, [0.0, 0.0])?;
     Ok(())
 }
 ```
 
-实际游戏中在加载时建立工程和时钟，每次更新仅调用 tick 和 sample。Draw 提供顶点、UV、三角形、贴图和透明度，宿主可以用自己的 GPU 渲染。Project 另有 clips、select_clip 和 anchors。项目自定义插件无法由 Rust 直接执行，遇到启用的未知效果将返回错误，可先通过编辑器烘焙。
+加载时调用一次 `start(&project)`，之后每帧调用 `update(&mut clock, dt)`，dt 单位为秒。Draw 提供顶点、UV、三角形、贴图和透明度，宿主可以用自己的 GPU 渲染。Project 另有 clips、select_clip 和 anchors。项目自定义插件无法由 Rust 直接执行，遇到启用的未知效果将返回错误，可先通过编辑器烘焙。
 
 ## 独立控制多片段工程
 
@@ -83,12 +87,17 @@ mixer.set_texture("左鞋", None)?;
 
 ## 创作自动化
 
-原有列举、渲染和播放功能仍可独立运行。新增创作命令复用编辑器的 GDScript 逻辑。设置 GODOT 为 Godot 4.8 可执行文件，ANCHOR_EDITOR 为同步好插件的 anchor-editor 根目录。图片需要图形环境。使用 anchor-runtime --help 查看入口，完整参数和会话权限见 `anchor-skills/skills/anchor/commands.md`。
+创作命令复用编辑器的 GDScript 逻辑。设置 GODOT 为 Godot 4.8 可执行文件，ANCHOR_EDITOR 为同步好插件的 anchor-editor 根目录。图片需要图形环境。使用 anchor-runtime --help 查看入口，完整参数和会话权限见[命令参考](https://github.com/conganeordo/anchor-skills/blob/main/skills/anchor/commands.md)。
 
-Python SDK 已独立至同级仓库 anchor-python。从本目录运行 `python -m pip install ../anchor-python` 安装。环境变量、接口说明和程序化动画示例见 `anchor-python/README.md`。
+[Python SDK](https://github.com/conganeordo/anchor-python) 封装了上述命令。从本目录运行 `python -m pip install ../anchor-python` 安装。环境变量、接口说明和程序化动画示例见 `anchor-python/README.md`。
 
 ## 局部动作
 
-通过 Mixer::set_overlays 传入 Vec<Overlay>。例如用 serde_json 从 `[{"clip":"combat","pins":[12,13],"layers":[5],"weight":0.6,"frame":8}]` 反序列化，以空列表移除。索引仅适用于 Orbit Cat 示例，按工程调整。Mixer.smooth_fade 可切换平滑过渡。详见 anchor-spec/PLAYBACK.md。
+通过 Mixer::set_overlays 传入 Vec<Overlay>。例如用 serde_json 从 `[{"clip":"combat","pins":[12,13],"layers":[5],"weight":0.6,"frame":8}]` 反序列化，以空列表移除。索引仅适用于 Orbit Cat 示例，按工程调整。Mixer.smooth_fade 可切换平滑过渡。详见[播放约定](https://github.com/conganeordo/anchor-spec/blob/main/PLAYBACK.md)。
 
 在 anchor-orbit 运行 tests/overlays.gd 并在 -- 后传绝对输出文件名，再从本仓库运行 `cargo run --locked --release --example compare_overlays -- ../anchor-orbit/art/Orbit.anchor.json samples.json`，将 samples.json 替换为输出路径。
+
+
+## 开发
+
+运行 `cargo test --locked` 验证，使用 `cargo build --release --locked` 构建 CLI 和库。MIT。

@@ -379,3 +379,21 @@ fn common_support_cancels_world_motion_during_a_fade() {
         assert!((mixer.anchors()[1][0] + 2. + 0.5 * step as f32).abs() < 1e-5);
     }
 }
+
+#[test]
+fn interrupted_fades_emit_only_current_clip_events_in_order() {
+    let mut doc = fixture();
+    doc["clips"][1]["events"] = json!([
+        {"t":0,"name":"enter"},
+        {"t":1,"name":"first"},
+        {"t":1,"name":"second"}
+    ]);
+    let mut mixer = anchor_runtime::Mixer::new(open(&doc).unwrap());
+    mixer.play_clip("walk", 0.).unwrap();
+    mixer.tick(0.25).unwrap();
+    assert_eq!(mixer.play_clip("rest", 1.).unwrap().events, ["enter"]);
+    assert_eq!(mixer.tick(0.125).unwrap().events, ["first", "second"]);
+    assert!(mixer.play_clip("walk", 0.5).unwrap().events.is_empty());
+    assert_eq!(mixer.tick(0.375).unwrap().events, ["step"]);
+    assert!(mixer.play_synced("rest", 0.3).unwrap().events.is_empty());
+}
