@@ -4,7 +4,7 @@ use super::{
     Mixer, Overlay, Point, Project,
 };
 
-pub struct EngineRig(Mixer);
+pub struct EngineRig(Mixer, V);
 fn vec2(p: Point) -> V {
     v(p[0], p[1])
 }
@@ -13,7 +13,10 @@ impl EngineRig {
     /// Input is an Anchor project with one placeholder string per texture.
     /// No raster images are decoded or returned by this interface.
     pub fn load(json: &[u8]) -> Result<Self, String> {
-        Ok(Self(Mixer::new(Project::load_with_images(json, false)?)))
+        Ok(Self(
+            Mixer::new(Project::load_with_images(json, false)?),
+            V::default(),
+        ))
     }
     pub fn overlays(&mut self, items: Vec<Overlay>) -> Result<(), String> {
         self.0.set_overlays(items)
@@ -32,12 +35,16 @@ impl EngineRig {
         }
         self.0.smooth_fade = smooth;
         let pose = self.0.evaluate(clip, t, fade, start)?;
+        self.1 = pose.offset;
         let mut output: Vec<Point> = pose.positions.into_iter().map(Into::into).collect();
         for prop in pose.properties {
             output.push([prop.turn, prop.magnify]);
             output.push([prop.opacity, prop.variant as f32]);
         }
         Ok(output)
+    }
+    pub fn presentation_offset(&self) -> Point {
+        self.1.into()
     }
     pub fn queue_waypoint(&mut self, clip: &str, t: f32) -> bool {
         self.0.queue_waypoint(clip, t)

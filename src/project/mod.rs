@@ -58,7 +58,17 @@ struct Pin {
     tracks: HashMap<String, PinTracks>,
 }
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct InPlace {
+    pin: usize,
+    x: bool,
+    y: bool,
+}
+#[derive(Deserialize)]
 struct Clip {
+    in_place: Option<InPlace>,
+    #[serde(skip)]
+    motion_origin: std::sync::OnceLock<V>,
     #[serde(default)]
     contacts: Vec<contact::Contact>,
     #[serde(default)]
@@ -182,6 +192,13 @@ impl Project {
         for clip in &mut doc.clips {
             clip.validate_contacts(n)?;
             crate::check_order(&clip.order, doc.layers.len(), clip.length)?;
+            if clip
+                .in_place
+                .as_ref()
+                .is_some_and(|motion| motion.pin >= doc.points.len() || !(motion.x || motion.y))
+            {
+                return Err("invalid in-place reference".into());
+            }
             clip.frames.sort_by_key(|k| k.frame);
             if clip.title.is_empty()
                 || !names.insert(clip.title.clone())
@@ -390,14 +407,18 @@ impl Project {
             let d = p - points[j];
             d.y.atan2(d.x)
         });
+        let t = super::wrap(time, self.len());
+        let p = p + self.presentation_offset(self.clip(), &points, t);
         Some([p.x, p.y, a])
     }
     /// Return the anchor positions in project space, in document order.
     pub fn anchors(&self, time: f32) -> Vec<Point> {
-        self.state(super::wrap(time, self.len()))
-            .positions
+        let t = super::wrap(time, self.len());
+        let points = self.state(t).positions;
+        let offset = self.presentation_offset(self.clip(), &points, t);
+        points
             .into_iter()
-            .map(Into::into)
+            .map(|point| (point + offset).into())
             .collect()
     }
 
@@ -414,6 +435,23 @@ impl Project {
     fn pose_at(&self, t: f32) -> mixer::Pose {
         self.clip_pose(self.clip(), t)
     }
+    fn presentation_offset(&self, clip: &Clip, points: &[V], t: f32) -> V {
+        let Some(motion) = &clip.in_place else {
+            return V::default();
+        };
+        if t == 0. {
+            return V::default();
+        }
+        let origin = *clip
+            .motion_origin
+            .get_or_init(|| self.clip_state(clip, 0.).positions[motion.pin]);
+        let correction = origin - points[motion.pin];
+        math::v(
+            if motion.x { correction.x } else { 0. },
+            if motion.y { correction.y } else { 0. },
+        )
+    }
+
     fn clip_pose(&self, clip: &Clip, t: f32) -> mixer::Pose {
         let state = self.clip_state(clip, t);
         let properties = self
@@ -440,7 +478,9 @@ impl Project {
                 }
             })
             .collect();
+        let offset = self.presentation_offset(clip, &state.positions, t);
         mixer::Pose {
+            offset,
             positions: state.positions,
             properties,
         }
@@ -481,10 +521,16 @@ impl Project {
                 if let Some(&index) = skin.and_then(|s| l.skins.get(s)) {
                     variant = index
                 }
-                let vertices = match stitched {
+                let mut vertices = match stitched {
                     Some((flat, ranges)) => flat[ranges[i].clone()].to_vec(),
                     None => l.geometry(self, &state.positions, t, turn, magnify),
                 };
+                if state.offset != V::default() {
+                    for [x, y] in &mut vertices {
+                        *x += state.offset.x;
+                        *y += state.offset.y;
+                    }
+                }
                 Draw {
                     name: &l.title,
                     vertices,

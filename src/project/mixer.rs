@@ -11,6 +11,7 @@ pub(super) struct Properties {
 
 pub(super) struct Pose {
     pub positions: Vec<V>,
+    pub offset: V,
     pub properties: Vec<Properties>,
 }
 
@@ -39,8 +40,8 @@ pub struct Mixer {
     textures: std::collections::HashMap<String, image::RgbaImage>,
     project: Project,
     source: Option<Pose>,
-    via: Option<Vec<V>>,
-    pending: Option<Vec<V>>,
+    via: Option<Pose>,
+    pending: Option<Pose>,
     entry_frame: f32,
     duration: f64,
     elapsed: f64,
@@ -110,7 +111,7 @@ impl Mixer {
         if !frame.is_finite() || frame < 0. || frame >= c.length as f32 {
             return false;
         }
-        self.pending = Some(self.project.clip_pose(c, frame).positions);
+        self.pending = Some(self.project.clip_pose(c, frame));
         true
     }
     pub fn playing(&self) -> bool {
@@ -215,6 +216,7 @@ impl Mixer {
             if self.smooth_fade {
                 u = u * u * (3. - 2. * u)
             }
+            result.offset = from.offset.lerp(result.offset, u);
             // Interpolate the root direction and signed articulation separately.
             // Linear world-space blends can pass through a fully folded strip.
             let mut swings = Vec::new();
@@ -258,7 +260,8 @@ impl Mixer {
             }
             if let Some(via) = &self.via {
                 let blend = 16. * u * u * (1. - u) * (1. - u);
-                for (v, m) in result.positions.iter_mut().zip(via) {
+                result.offset = result.offset.lerp(via.offset, blend);
+                for (v, m) in result.positions.iter_mut().zip(&via.positions) {
                     *v = v.lerp(*m, blend);
                 }
             }
@@ -367,7 +370,10 @@ impl Mixer {
                     if !item.pins.contains(&i) || self.solver().control(i).locked {
                         held.push((i, *a));
                     } else {
-                        *a += (b.positions[i] - reference.as_ref().map_or(*a, |r| r.positions[i]))
+                        *a += (b.positions[i] + b.offset
+                            - reference
+                                .as_ref()
+                                .map_or(*a + pose.offset, |r| r.positions[i] + r.offset))
                             * w;
                     }
                 }
@@ -393,11 +399,11 @@ impl Mixer {
             if self.solver().control(id).locked {
                 continue;
             }
-            let delta = (v - pose.positions[id]) * w;
+            let delta = (v - pose.offset - pose.positions[id]) * w;
             let group = self.rigid_selection(id);
             if group.iter().any(|i| {
                 self.targets.get(i).is_some_and(|&(p, k)| {
-                    let diff = (p - pose.positions[*i]) * k - delta;
+                    let diff = (p - pose.offset - pose.positions[*i]) * k - delta;
                     diff.x.abs() > 0.00001 * delta.x.abs().max(1.)
                         || diff.y.abs() > 0.00001 * delta.y.abs().max(1.)
                 })
@@ -464,7 +470,8 @@ impl Mixer {
         toward: Option<&str>,
         offset: Point,
     ) -> Result<[f32; 3], String> {
-        let p = self.pose().positions;
+        let pose = self.pose();
+        let p = pose.positions;
         let a = p[self.pin(name)?];
         let angle = if let Some(other) = toward {
             let d = p[self.pin(other)?] - a;
@@ -474,8 +481,8 @@ impl Mixer {
         };
         let (s, c) = angle.sin_cos();
         Ok([
-            a.x + c * offset[0] - s * offset[1],
-            a.y + s * offset[0] + c * offset[1],
+            a.x + pose.offset.x + c * offset[0] - s * offset[1],
+            a.y + pose.offset.y + s * offset[0] + c * offset[1],
             angle,
         ])
     }
@@ -506,7 +513,13 @@ impl Mixer {
         Ok(())
     }
     pub fn anchors(&self) -> Vec<Point> {
-        self.pose().positions.into_iter().map(Into::into).collect()
+        {
+            let pose = self.pose();
+            pose.positions
+                .into_iter()
+                .map(|p| (p + pose.offset).into())
+                .collect()
+        }
     }
     pub fn sample(&self, skin: Option<&str>) -> Vec<Draw<'_>> {
         let mut draws = self

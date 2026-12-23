@@ -397,3 +397,43 @@ fn interrupted_fades_emit_only_current_clip_events_in_order() {
     assert_eq!(mixer.tick(0.375).unwrap().events, ["step"]);
     assert!(mixer.play_synced("rest", 0.3).unwrap().events.is_empty());
 }
+
+#[test]
+fn in_place_corrects_mesh_and_markers_after_solving() {
+    let mut doc = fixture();
+    doc["points"][2]["title"] = json!("tip");
+    let raw = open(&doc).unwrap();
+    doc["clips"][0]["in_place"] = json!({"pin":2, "x":false, "y":true});
+    let corrected = open(&doc).unwrap();
+    for t in [0., 2.5, 8., 11., 12., -3.] {
+        let before = raw.anchors(t);
+        let after = corrected.anchors(t);
+        let dy = 20. - before[2][1];
+        assert!((after[2][1] - 20.).abs() < 0.0001);
+        assert!((after[2][0] - before[2][0]).abs() < 0.0001);
+        assert!((corrected.marker(t, "tip").unwrap()[1] - after[2][1]).abs() < 0.0001);
+        for (a, b) in raw.sample(t, None)[0]
+            .vertices
+            .iter()
+            .zip(&corrected.sample(t, None)[0].vertices)
+        {
+            assert!((a[0] - b[0]).abs() < 0.0001);
+            assert!((a[1] + dy - b[1]).abs() < 0.0001);
+        }
+    }
+    let mut mixer = anchor_runtime::Mixer::new(corrected);
+    mixer.seek(8.);
+    let initial = mixer.marker("tip", None, [0.; 2]).unwrap();
+    mixer.play_clip("rest", 0.5).unwrap();
+    assert_eq!(mixer.marker("tip", None, [0.; 2]).unwrap(), initial);
+    mixer.tick(0.25).unwrap();
+    let midpoint = mixer.marker("tip", None, [0.; 2]).unwrap();
+    mixer.play_clip("walk", 0.25).unwrap();
+    assert_eq!(mixer.marker("tip", None, [0.; 2]).unwrap(), midpoint);
+    mixer.tick(0.25).unwrap();
+    assert!((mixer.marker("tip", None, [0.; 2]).unwrap()[1] - 20.).abs() < 0.0001);
+    doc["clips"][0]["in_place"] = json!({"pin":99, "x":true, "y":true});
+    assert!(open(&doc).is_err());
+    doc["clips"][0]["in_place"] = json!({"pin":0, "x":false, "y":false});
+    assert!(open(&doc).is_err());
+}
